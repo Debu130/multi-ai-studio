@@ -23,3 +23,6 @@ android/capacitor-cordova-android-plugins/build/
 .cache/
 .local/
 upload/
+
+.gitconfig
+Debu130/
