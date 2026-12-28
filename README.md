@@ -6,7 +6,7 @@ A parallel AI workspace for **Android** and **Web** — send a single command to
 
 ## Download Android APK
 
-**[Download Multi-AI v1.0.0 APK](https://github.com/Debu130/multi-ai-studio/releases/latest/download/multi-ai-studio.apk)**
+**[Download Multi-AI v1.0.0 APK](https://github.com/Debu130/multi-ai-studio/raw/main/releases/multi-ai-studio.apk)**
 
 ### Install on Android
 1. Tap the download link above on your Android phone or tablet.
