@@ -1,4 +1,14 @@
-export type ProviderType = 'openai' | 'gemini' | 'anthropic' | 'perplexity' | 'custom';
+export type ProviderType =
+  | 'openai'
+  | 'gemini'
+  | 'anthropic'
+  | 'perplexity'
+  | 'groq'
+  | 'deepseek'
+  | 'xai'
+  | 'mistral'
+  | 'openrouter'
+  | 'custom';
 
 export interface ChatMessage {
   id: string;
@@ -26,6 +36,7 @@ export interface SavedPaneSnapshot {
   name: string;
   provider: ProviderType;
   model: string;
+  baseUrl?: string;
   messages: Array<{
     id: string;
     role: 'user' | 'assistant';
@@ -48,9 +59,13 @@ export interface ChatSession {
 export interface ProviderPreset {
   provider: ProviderType;
   label: string;
+  shortName: string;
+  description: string;
   accentColor: string;
-  badgeClass: string;
   defaultModel: string;
   models: string[];
+  baseUrl?: string;
   keyPlaceholder: string;
+  keyUrl?: string;
+  webUrl?: string;
 }

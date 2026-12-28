@@ -6,7 +6,7 @@ A parallel AI workspace for **Android** and **Web** — send a single command to
 
 ## Download Android APK
 
-**[Download Multi-AI v1.0.0 APK](https://github.com/Debu130/multi-ai-studio/raw/main/releases/multi-ai-studio.apk)**
+**[Download Multi-AI APK](https://github.com/Debu130/multi-ai-studio/raw/main/releases/multi-ai-studio.apk)**
 
 ### Install on Android
 1. Tap the download link above on your Android phone or tablet.
@@ -18,14 +18,18 @@ A parallel AI workspace for **Android** and **Web** — send a single command to
 ## Features
 
 ### Android App (Account-Login Multi-WebView)
-- **Zero API Keys Required:** Log directly into your own free or paid accounts for **ChatGPT**, **Gemini**, **Claude**, **Perplexity**, **Groq**, **Grok**, **DeepSeek**, **Copilot**, **Le Chat**, **Meta AI**, **Poe**, **HuggingChat**, **Qwen Chat**, **You.com**, **Kimi**, **Pi**, or any custom AI website.
+- **Zero API Keys Required:** Log directly into your own free or paid accounts for **ChatGPT**, **Gemini**, **Claude**, **Perplexity**, **Groq** (`console.groq.com/playground`), **Grok**, **DeepSeek**, **Copilot**, **Le Chat**, **Meta AI**, **OpenRouter**, **Poe**, **HuggingChat**, **Qwen Chat**, **You.com**, **Kimi**, **Pi**, or any custom AI website.
+- **In-App OAuth Popup Support:** Handles `window.open` / Google Sign-In login popups smoothly while sharing session cookies across each AI pane.
 - **Searchable AI Directory (`+ AIs`):** Search, add, or remove as many AIs as you want at any time.
-- **Parallel Grid & Focus Modes:** View active AIs side-by-side in a responsive 2-column grid (scrollable for 5+ AIs) or switch to Focus mode while keeping all AIs alive in the background.
-- **Simultaneous Prompt Broadcast:** Type once in the Material 3 bottom command bar and broadcast to all checked AI panes simultaneously.
-- **Custom Neural-Network Icon & Loading Animation:** Features a custom launcher icon, animated startup splash screen, and pulsing loading indicator.
+- **Host-Aware Prompt Broadcast:** Supports ProseMirror, Lexical, Quill, TipTap, React textareas, and custom send buttons (`div[role="button"]`) with per-AI delivery feedback.
+- **Per-Pane Controls:** Check/uncheck participation, Back (`‹`), Mobile/Desktop toggle (`M`/`D`), Reload (`↻`), Remove (`✕`), and automatic crash recovery for low-memory devices.
+- **Custom Neural-Network App Icon & Loading Animation:** Clean adaptive launcher icon (no white borders), animated Canvas orbital launch screen with shimmer progress bar, and rotating header loader.
 
 ### Web App (Material Design 3)
-- Material Design 3 light & dark themes, parallel chat columns, Markdown rendering, single-pane retry, request cancellation, Markdown export, and optional Firebase Auth + Firestore session saving.
+- **10 First-Class Providers:** OpenAI, Gemini, Anthropic, Perplexity (Agent API & Sonar fallback), Groq, DeepSeek, xAI Grok, Mistral, OpenRouter, and Custom OpenAI-compatible endpoints.
+- **Smart API Compatibility:** Strict message-role alternation merging, automatic retry when models reject `temperature`, live model discovery (`POST /api/models`), per-pane custom API keys, and server-side env-var status detection (`GET /api/providers`).
+- **Neural Logo, Favicons & Animations:** Matching neural-network logo, multi-size favicons, PWA manifest, launch splash overlay, and per-card shimmer loading states.
+- **Resilient UX:** Light & Dark modes, Demo mode, Stop/Cancel, single-pane Retry, Markdown export, and optional Firebase Auth + Firestore session saving.
 
 ---
 

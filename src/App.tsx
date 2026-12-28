@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   Eraser,
+  ExternalLink,
   History,
   KeyRound,
   LayoutGrid,
@@ -21,8 +22,8 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -55,7 +56,12 @@ import {
   handleFirestoreError,
   normalizeLocalhostIfNeeded,
 } from './firebase';
-import { isNativePlatform, sendAICommand } from './aiClient';
+import {
+  fetchProviderModels,
+  fetchServerProviders,
+  isNativePlatform,
+  sendAICommand,
+} from './aiClient';
 import {
   AIPane,
   ChatMessage,
@@ -68,53 +74,145 @@ const PROVIDER_PRESETS: Record<ProviderType, ProviderPreset> = {
   openai: {
     provider: 'openai',
     label: 'ChatGPT (OpenAI)',
-    accentColor: '#1E8E3E',
-    badgeClass: '',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-4o', 'gpt-4o-mini', 'o3-mini', 'gpt-4.1'],
+    shortName: 'ChatGPT',
+    description: 'OpenAI flagship reasoning & chat models',
+    accentColor: '#10A37F',
+    defaultModel: 'gpt-6.2-sol',
+    models: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-5.4-mini'],
     keyPlaceholder: 'sk-...',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    webUrl: 'https://chatgpt.com',
   },
   gemini: {
     provider: 'gemini',
     label: 'Gemini (Google)',
+    shortName: 'Gemini',
+    description: 'Google multimodal & fast reasoning models',
     accentColor: '#1A73E8',
-    badgeClass: '',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    defaultModel: 'gemini-3.8-flash',
+    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-neon'],
     keyPlaceholder: 'AIza...',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    webUrl: 'https://gemini.google.com/app',
   },
   anthropic: {
     provider: 'anthropic',
     label: 'Claude (Anthropic)',
-    accentColor: '#E37400',
-    badgeClass: '',
-    defaultModel: 'claude-sonnet-4-20250514',
-    models: [
-      'claude-sonnet-4-20250514',
-      'claude-3-7-sonnet-latest',
-      'claude-3-5-haiku-latest',
-    ],
+    shortName: 'Claude',
+    description: 'Anthropic coding, writing & analysis models',
+    accentColor: '#D97706',
+    defaultModel: 'claude-sonnet-5-5',
+    models: ['claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-4-6'],
     keyPlaceholder: 'sk-ant-...',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    webUrl: 'https://claude.ai',
   },
   perplexity: {
     provider: 'perplexity',
     label: 'Perplexity',
+    shortName: 'Perplexity',
+    description: 'Live web-grounded AI search & research',
     accentColor: '#007B83',
-    badgeClass: '',
-    defaultModel: 'sonar-pro',
-    models: ['sonar-pro', 'sonar', 'sonar-reasoning-pro'],
+    defaultModel: 'perplexity/sonar',
+    models: ['perplexity/sonar', 'sonar-pro', 'sonar', 'sonar-reasoning-pro'],
     keyPlaceholder: 'pplx-...',
+    keyUrl: 'https://www.perplexity.ai/settings/api',
+    webUrl: 'https://www.perplexity.ai',
+  },
+  groq: {
+    provider: 'groq',
+    label: 'Groq',
+    shortName: 'Groq',
+    description: 'Ultra-fast LPU inference for open models',
+    accentColor: '#F55036',
+    defaultModel: 'openai/gpt-oss-120b',
+    models: ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    baseUrl: 'https://api.groq.com/openai/v1',
+    keyPlaceholder: 'gsk_...',
+    keyUrl: 'https://console.groq.com/keys',
+    webUrl: 'https://console.groq.com/playground',
+  },
+  deepseek: {
+    provider: 'deepseek',
+    label: 'DeepSeek',
+    shortName: 'DeepSeek',
+    description: 'DeepSeek V4 Pro & Flash reasoning models',
+    accentColor: '#4D6BFE',
+    defaultModel: 'deepseek-flash',
+    models: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash'],
+    baseUrl: 'https://api.deepseek.com',
+    keyPlaceholder: 'sk-...',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    webUrl: 'https://chat.deepseek.com',
+  },
+  xai: {
+    provider: 'xai',
+    label: 'Grok (xAI)',
+    shortName: 'Grok',
+    description: 'xAI Grok conversational & reasoning models',
+    accentColor: '#444746',
+    defaultModel: 'grok-4.7',
+    models: ['grok-4.7', 'grok-4.6', 'grok-4-0709'],
+    baseUrl: 'https://api.x.ai/v1',
+    keyPlaceholder: 'xai-...',
+    keyUrl: 'https://console.x.ai',
+    webUrl: 'https://grok.com',
+  },
+  mistral: {
+    provider: 'mistral',
+    label: 'Mistral (Le Chat)',
+    shortName: 'Mistral',
+    description: 'Mistral AI European frontier & open models',
+    accentColor: '#FA520F',
+    defaultModel: 'mistral-large-latest',
+    models: ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest'],
+    baseUrl: 'https://api.mistral.ai/v1',
+    keyPlaceholder: 'Mistral API key...',
+    keyUrl: 'https://console.mistral.ai/api-keys',
+    webUrl: 'https://chat.mistral.ai',
+  },
+  openrouter: {
+    provider: 'openrouter',
+    label: 'OpenRouter',
+    shortName: 'OpenRouter',
+    description: 'Single API key for 100+ free & paid models',
+    accentColor: '#6366F1',
+    defaultModel: 'meta-llama/llama-4-scout:free',
+    models: [
+      'meta-llama/llama-4-scout:free',
+      'deepseek/deepseek-r1:free',
+      'google/gemma-3-27b-it:free',
+      'openai/gpt-6.2-sol',
+    ],
+    baseUrl: 'https://openrouter.ai/api/v1',
+    keyPlaceholder: 'sk-or-...',
+    keyUrl: 'https://openrouter.ai/keys',
+    webUrl: 'https://openrouter.ai/chat',
   },
   custom: {
     provider: 'custom',
     label: 'Custom OpenAI-Compatible',
+    shortName: 'Custom AI',
+    description: 'Any HTTPS OpenAI-compatible API endpoint',
     accentColor: '#9334E6',
-    badgeClass: '',
     defaultModel: 'llama-3.3-70b-versatile',
-    models: ['llama-3.3-70b-versatile', 'deepseek-chat', 'qwen-2.5-72b-instruct'],
+    models: ['llama-3.3-70b-versatile'],
     keyPlaceholder: 'API key...',
   },
 };
+
+const PROVIDER_ORDER: ProviderType[] = [
+  'openai',
+  'gemini',
+  'anthropic',
+  'perplexity',
+  'groq',
+  'deepseek',
+  'xai',
+  'mistral',
+  'openrouter',
+  'custom',
+];
 
 const API_KEYS_STORAGE_KEY = 'multi_ai_studio_api_keys_v1';
 const THEME_STORAGE_KEY = 'multi_ai_studio_theme_v1';
@@ -126,7 +224,7 @@ function createInitialPanes(): AIPane[] {
       id: 'pane-openai',
       name: 'ChatGPT',
       provider: 'openai',
-      model: 'gpt-4o',
+      model: PROVIDER_PRESETS.openai.defaultModel,
       enabled: true,
       loading: false,
       messages: [],
@@ -135,7 +233,7 @@ function createInitialPanes(): AIPane[] {
       id: 'pane-gemini',
       name: 'Gemini',
       provider: 'gemini',
-      model: 'gemini-2.5-flash',
+      model: PROVIDER_PRESETS.gemini.defaultModel,
       enabled: true,
       loading: false,
       messages: [],
@@ -144,7 +242,7 @@ function createInitialPanes(): AIPane[] {
       id: 'pane-anthropic',
       name: 'Claude',
       provider: 'anthropic',
-      model: 'claude-sonnet-4-20250514',
+      model: PROVIDER_PRESETS.anthropic.defaultModel,
       enabled: true,
       loading: false,
       messages: [],
@@ -153,7 +251,7 @@ function createInitialPanes(): AIPane[] {
       id: 'pane-perplexity',
       name: 'Perplexity',
       provider: 'perplexity',
-      model: 'sonar-pro',
+      model: PROVIDER_PRESETS.perplexity.defaultModel,
       enabled: true,
       loading: false,
       messages: [],
@@ -176,33 +274,98 @@ function generateDemoReply(pane: AIPane, prompt: string, turnCount: number): str
   if (pane.provider === 'perplexity') {
     return `**[Demo · ${pane.model}]** Research-oriented summary for *"${topic}"*:\n\n- **Key Finding:** Current best practices emphasize fast iteration and verifiable sources.\n- **Comparison:** Different approaches vary primarily on latency, cost, and citation accuracy.\n\n**Sources:**\n[1] Add your Perplexity API key in **API Keys** to enable live web-grounded citations.`;
   }
-  return `**[Demo · ${pane.model}]** Independent response to *"${topic}"* from **${pane.name}**. Add an API key and Base URL in **API Keys** to connect this custom endpoint.`;
+  return `**[Demo · ${pane.model}]** Independent response to *"${topic}"* from **${pane.name}**. Add your API key for **${PROVIDER_PRESETS[pane.provider].label}** in **API Keys** to switch this chat to Live mode.`;
 }
 
 function uid(prefix = 'id'): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function GoogleSparkLogo() {
+function NeuralLogo({ size = 28, active = false }: { size?: number; active?: boolean }) {
   return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="g-spark" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#4285F4" />
-          <stop offset="35%" stopColor="#9B72CB" />
-          <stop offset="70%" stopColor="#D96570" />
-          <stop offset="100%" stopColor="#F4B400" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M12 2C12.4 7.3 16.7 11.6 22 12C16.7 12.4 12.4 16.7 12 22C11.6 16.7 7.3 12.4 2 12C7.3 11.6 11.6 7.3 12 2Z"
-        fill="url(#g-spark)"
+    <div
+      className="relative flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+    >
+      {active && (
+        <span
+          className="animate-neural-spin pointer-events-none absolute -inset-[3px] rounded-full border-2 border-transparent border-t-[#38BDF8] border-r-[#0B57D0]"
+          aria-hidden="true"
+        />
+      )}
+      <img
+        src="/app-logo.png"
+        alt="Multi-AI"
+        width={size}
+        height={size}
+        className={`h-full w-full rounded-full object-cover shadow-xs transition-transform duration-300 ${
+          active ? 'scale-95' : 'scale-100'
+        }`}
       />
-    </svg>
+    </div>
+  );
+}
+
+function LaunchSplash({ visible }: { visible: boolean }) {
+  const [rendered, setRendered] = useState(true);
+  useEffect(() => {
+    if (!visible) {
+      const t = setTimeout(() => setRendered(false), 450);
+      return () => clearTimeout(t);
+    }
+  }, [visible]);
+
+  if (!rendered) return null;
+
+  return (
+    <div
+      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#060A10] transition-opacity duration-400 ${
+        visible ? 'opacity-100' : 'pointer-events-none opacity-0'
+      }`}
+      aria-label="Loading Multi-AI"
+    >
+      <div className="relative flex h-44 w-44 items-center justify-center">
+        {/* Expanding glowing energy ripples */}
+        <span className="animate-neural-ripple absolute h-32 w-32 rounded-full border border-[#38BDF8]/40" />
+        <span className="animate-neural-ripple-delay absolute h-32 w-32 rounded-full border border-[#1A73E8]/35" />
+
+        {/* Dual orbital gradient rings */}
+        <span className="animate-neural-spin-slow absolute h-36 w-36 rounded-full border border-dashed border-[#7DD3FC]/30" />
+        <span
+          className="animate-neural-spin absolute h-32 w-32 rounded-full"
+          style={{
+            background:
+              'conic-gradient(from 0deg, transparent 0deg, transparent 220deg, rgba(56,189,248,0.85) 310deg, rgba(26,115,232,0.95) 360deg)',
+            WebkitMask: 'radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px))',
+            mask: 'radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px))',
+          }}
+        />
+
+        {/* Core neural-network emblem */}
+        <img
+          src="/app-logo.png"
+          alt="Multi-AI Logo"
+          className="animate-neural-breathe relative z-10 h-24 w-24 rounded-full object-cover shadow-[0_0_40px_rgba(56,189,248,0.35)]"
+        />
+      </div>
+
+      <h1 className="font-display mt-6 text-2xl font-semibold tracking-tight text-[#E3F2FD]">
+        Multi-AI
+      </h1>
+      <p className="mt-1.5 text-xs font-medium tracking-wide text-[#7DD3FC]/90">
+        Connecting parallel AI workspaces
+      </p>
+
+      {/* Indeterminate shimmer bar */}
+      <div className="mt-5 h-1 w-40 overflow-hidden rounded-full bg-white/10">
+        <div className="animate-neural-shimmer h-full w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#38BDF8] to-transparent" />
+      </div>
+    </div>
   );
 }
 
 export default function App() {
+  const [showSplash, setShowSplash] = useState(true);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
@@ -226,17 +389,21 @@ export default function App() {
       return {};
     }
   });
+  const [serverProviders, setServerProviders] = useState<Record<string, boolean>>({});
+  const [liveModels, setLiveModels] = useState<Record<string, string[]>>({});
+  const [fetchingModelsFor, setFetchingModelsFor] = useState<string | null>(null);
 
   const isNative = useMemo(() => isNativePlatform(), []);
   const [showKeysModal, setShowKeysModal] = useState(false);
   const [showAddPaneModal, setShowAddPaneModal] = useState(false);
+  const [directorySearch, setDirectorySearch] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
 
   const [newPaneName, setNewPaneName] = useState('');
-  const [newPaneProvider, setNewPaneProvider] = useState<ProviderType>('openai');
-  const [newPaneModel, setNewPaneModel] = useState(PROVIDER_PRESETS.openai.defaultModel);
+  const [newPaneProvider, setNewPaneProvider] = useState<ProviderType>('custom');
+  const [newPaneModel, setNewPaneModel] = useState(PROVIDER_PRESETS.custom.defaultModel);
   const [newPaneBaseUrl, setNewPaneBaseUrl] = useState('');
 
   const [user, setUser] = useState<User | null>(null);
@@ -250,6 +417,15 @@ export default function App() {
 
   const paneEndRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const abortControllersRef = useRef<Record<string, AbortController>>({});
+
+  useEffect(() => {
+    const t = setTimeout(() => setShowSplash(false), 950);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    fetchServerProviders().then(setServerProviders);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -347,6 +523,37 @@ export default function App() {
     return (apiKeys[pane.id] || apiKeys[pane.provider] || '').trim();
   };
 
+  const hasLiveAccess = (pane: AIPane): boolean => {
+    return Boolean(getKeyForPane(pane) || serverProviders[pane.provider]);
+  };
+
+  const getModelsForPane = (pane: AIPane): string[] => {
+    const preset = PROVIDER_PRESETS[pane.provider];
+    const discovered = liveModels[pane.provider] || [];
+    const merged = Array.from(new Set([...discovered, ...preset.models, pane.model]));
+    return merged.filter(Boolean);
+  };
+
+  const handleRefreshModels = async (provider: ProviderType, baseUrl?: string) => {
+    const key = (apiKeys[provider] || '').trim();
+    if (!key && !serverProviders[provider]) {
+      setToast(`Add your ${PROVIDER_PRESETS[provider].shortName} API key first.`);
+      return;
+    }
+    setFetchingModelsFor(provider);
+    try {
+      const models = await fetchProviderModels(provider, key, baseUrl);
+      if (models.length > 0) {
+        setLiveModels((prev) => ({ ...prev, [provider]: models }));
+        setToast(`Loaded ${models.length} live ${PROVIDER_PRESETS[provider].shortName} models`);
+      } else {
+        setToast(`No models returned for ${PROVIDER_PRESETS[provider].shortName}`);
+      }
+    } finally {
+      setFetchingModelsFor(null);
+    }
+  };
+
   const scrollPaneToBottom = (paneId: string) => {
     setTimeout(() => {
       paneEndRefs.current[paneId]?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -389,7 +596,7 @@ export default function App() {
 
   const runSinglePane = async (pane: AIPane, historyForApi: ChatMessage[]) => {
     const apiKey = getKeyForPane(pane);
-    const shouldDemo = demoMode || !apiKey;
+    const shouldDemo = demoMode || !hasLiveAccess(pane);
 
     if (shouldDemo) {
       const delay = 450 + Math.floor(Math.random() * 650);
@@ -424,7 +631,7 @@ export default function App() {
         provider: pane.provider,
         model: pane.model,
         apiKey,
-        baseUrl: pane.baseUrl,
+        baseUrl: pane.baseUrl || PROVIDER_PRESETS[pane.provider].baseUrl,
         systemPrompt: systemPrompt.trim() || undefined,
         signal: controller.signal,
         messages: historyForApi.map((m) => ({
@@ -581,6 +788,7 @@ export default function App() {
       name: p.name,
       provider: p.provider,
       model: p.model,
+      ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}),
       messages: p.messages
         .filter((m) => !m.error && m.content)
         .map((m) => ({
@@ -665,6 +873,7 @@ export default function App() {
         name: sp.name,
         provider: sp.provider,
         model: sp.model,
+        baseUrl: sp.baseUrl,
         enabled: true,
         loading: false,
         messages: sp.messages.map((m) => ({ ...m })),
@@ -704,15 +913,34 @@ export default function App() {
     setPanes((prev) => prev.map((p) => ({ ...p, loading: false, messages: [] })));
   };
 
-  const handleAddPane = (e: React.FormEvent) => {
+  const handleAddPresetPane = (provider: ProviderType) => {
+    const preset = PROVIDER_PRESETS[provider];
+    const pane: AIPane = {
+      id: uid(`pane-${provider}`),
+      name: preset.shortName,
+      provider,
+      model: preset.defaultModel,
+      baseUrl: preset.baseUrl,
+      enabled: true,
+      loading: false,
+      messages: [],
+    };
+    setPanes((prev) => [...prev, pane]);
+    setToast(`Added ${pane.name} (${panes.length + 1} parallel chats)`);
+  };
+
+  const handleAddCustomPane = (e: React.FormEvent) => {
     e.preventDefault();
     const preset = PROVIDER_PRESETS[newPaneProvider];
     const pane: AIPane = {
       id: uid('pane'),
-      name: newPaneName.trim() || preset.label.split(' ')[0],
+      name: newPaneName.trim() || preset.shortName,
       provider: newPaneProvider,
       model: newPaneModel.trim() || preset.defaultModel,
-      baseUrl: newPaneProvider === 'custom' ? newPaneBaseUrl.trim() : undefined,
+      baseUrl:
+        newPaneProvider === 'custom'
+          ? newPaneBaseUrl.trim()
+          : preset.baseUrl,
       enabled: true,
       loading: false,
       messages: [],
@@ -738,15 +966,33 @@ export default function App() {
     setTimeout(() => setCopiedId(null), 1500);
   };
 
+  const filteredDirectoryProviders = useMemo(() => {
+    const q = directorySearch.trim().toLowerCase();
+    return PROVIDER_ORDER.filter((p) => p !== 'custom').filter((prov) => {
+      if (!q) return true;
+      const preset = PROVIDER_PRESETS[prov];
+      return (
+        preset.label.toLowerCase().includes(q) ||
+        preset.shortName.toLowerCase().includes(q) ||
+        preset.description.toLowerCase().includes(q) ||
+        preset.models.some((m) => m.toLowerCase().includes(q))
+      );
+    });
+  }, [directorySearch]);
+
+  const customPanes = useMemo(() => panes.filter((p) => p.provider === 'custom'), [panes]);
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#F0F4F9] text-[#1F1F1F] transition-colors dark:bg-[#131314] dark:text-[#E3E3E3]">
+      <LaunchSplash visible={showSplash} />
+
       {/* Material 3 Navigation Drawer */}
       {sidebarOpen && (
         <aside className="flex w-[268px] shrink-0 flex-col bg-[#F0F4F9] px-3 py-3 dark:bg-[#1E1F20]">
           {/* Drawer Header */}
           <div className="mb-4 flex items-center justify-between px-2 pt-0.5">
             <div className="flex items-center gap-2.5">
-              <GoogleSparkLogo />
+              <NeuralLogo size={28} active={anyLoading} />
               <span className="font-display text-[19px] font-medium tracking-tight text-[#1F1F1F] dark:text-[#E3E3E3]">
                 Multi-AI
               </span>
@@ -881,12 +1127,18 @@ export default function App() {
             )}
             {!sidebarOpen && (
               <div className="mr-1 flex items-center gap-2">
-                <GoogleSparkLogo />
+                <NeuralLogo size={26} active={anyLoading} />
                 <span className="font-display text-lg font-medium">Multi-AI</span>
               </div>
             )}
             <div className="inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#444746] shadow-2xs dark:bg-[#1E1F20] dark:text-[#C4C7C5]">
-              <span className="h-2 w-2 rounded-full bg-[#1E8E3E] dark:bg-[#81C995]" />
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  anyLoading
+                    ? 'animate-pulse bg-[#1A73E8] dark:bg-[#7DD3FC]'
+                    : 'bg-[#1E8E3E] dark:bg-[#81C995]'
+                }`}
+              />
               <span>
                 {activePanes.length} {activePanes.length === 1 ? 'API' : 'APIs'} ·{' '}
                 {activePanes.length} parallel {activePanes.length === 1 ? 'chat' : 'chats'}
@@ -996,20 +1248,27 @@ export default function App() {
           <div className={`grid h-full min-h-[420px] gap-3.5 ${gridClass}`}>
             {panes.map((pane) => {
               const preset = PROVIDER_PRESETS[pane.provider];
-              const hasKey = Boolean(getKeyForPane(pane));
-              const isDemo = demoMode || !hasKey;
+              const isDemo = demoMode || !hasLiveAccess(pane);
+              const modelOptions = getModelsForPane(pane);
 
               return (
                 <section
                   key={pane.id}
-                  className={`flex min-h-[340px] flex-col overflow-hidden rounded-3xl border transition ${
+                  className={`animate-neural-fade-up flex min-h-[340px] flex-col overflow-hidden rounded-3xl border transition ${
                     pane.enabled
                       ? 'border-[#E1E3E1] bg-white shadow-2xs dark:border-[#282A2C] dark:bg-[#1E1F20]'
                       : 'border-[#E1E3E1]/60 bg-white/50 opacity-55 dark:border-[#282A2C]/60 dark:bg-[#1E1F20]/50'
                   }`}
                 >
+                  {/* Animated shimmer bar while generating */}
+                  <div className="relative h-[2px] w-full overflow-hidden bg-transparent">
+                    {pane.loading && (
+                      <div className="animate-neural-shimmer absolute inset-y-0 left-0 w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#38BDF8] to-[#0B57D0]" />
+                    )}
+                  </div>
+
                   {/* Card Header */}
-                  <div className="flex items-center justify-between gap-2 border-b border-[#F0F4F9] px-4 py-3 dark:border-[#282A2C]">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#F0F4F9] px-4 py-2.5 dark:border-[#282A2C]">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1052,16 +1311,13 @@ export default function App() {
                             )
                           )
                         }
-                        className="max-w-[132px] cursor-pointer rounded-full border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1 text-[11px] font-medium text-[#444746] outline-none focus:border-[#0B57D0] dark:border-[#3C4043] dark:bg-[#131314] dark:text-[#C4C7C5] dark:focus:border-[#A8C7FA]"
+                        className="max-w-[136px] cursor-pointer rounded-full border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1 text-[11px] font-medium text-[#444746] outline-none focus:border-[#0B57D0] dark:border-[#3C4043] dark:bg-[#131314] dark:text-[#C4C7C5] dark:focus:border-[#A8C7FA]"
                       >
-                        {preset.models.map((m) => (
+                        {modelOptions.map((m) => (
                           <option key={m} value={m}>
                             {m}
                           </option>
                         ))}
-                        {!preset.models.includes(pane.model) && (
-                          <option value={pane.model}>{pane.model}</option>
-                        )}
                       </select>
 
                       <button
@@ -1092,25 +1348,36 @@ export default function App() {
                   <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
                     {pane.messages.length === 0 ? (
                       <div className="flex h-full flex-col items-center justify-center text-center">
-                        <div
-                          className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#F0F4F9] dark:bg-[#282A2C]"
-                          style={{ color: preset.accentColor }}
-                        >
-                          <Sparkles className="h-5 w-5" />
+                        <div className="relative mb-3">
+                          <NeuralLogo size={48} active={pane.loading} />
+                          <span
+                            className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white dark:border-[#1E1F20]"
+                            style={{ backgroundColor: preset.accentColor }}
+                          />
                         </div>
                         <p className="font-display text-sm font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
                           {pane.name}
                         </p>
-                        <p className="mt-1 max-w-[230px] text-xs leading-relaxed text-[#444746] dark:text-[#C4C7C5]">
+                        <p className="mt-1 max-w-[240px] text-xs leading-relaxed text-[#444746] dark:text-[#C4C7C5]">
                           Isolated thread · {pane.model}. Receives your prompt directly and returns
                           one reply.
                         </p>
+                        {preset.webUrl && (
+                          <a
+                            href={preset.webUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-2.5 inline-flex items-center gap-1 rounded-full bg-[#F0F4F9] px-3 py-1 text-[11px] font-medium text-[#0B57D0] transition hover:bg-[#D3E3FD] dark:bg-[#282A2C] dark:text-[#A8C7FA] dark:hover:bg-[#3C4043]"
+                          >
+                            Open {pane.name} <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
                       </div>
                     ) : (
                       pane.messages.map((msg) => (
                         <div
                           key={msg.id}
-                          className={`flex flex-col ${
+                          className={`animate-neural-fade-up flex flex-col ${
                             msg.role === 'user' ? 'items-end' : 'items-start'
                           }`}
                         >
@@ -1172,8 +1439,8 @@ export default function App() {
                     )}
 
                     {pane.loading && (
-                      <div className="flex items-center gap-2.5 rounded-2xl bg-[#F0F4F9] px-3.5 py-2.5 text-xs text-[#444746] dark:bg-[#282A2C] dark:text-[#C4C7C5]">
-                        <Loader2 className="h-4 w-4 animate-spin text-[#0B57D0] dark:text-[#A8C7FA]" />
+                      <div className="flex items-center gap-3 rounded-2xl bg-[#F0F4F9] px-3.5 py-2.5 text-xs text-[#444746] dark:bg-[#282A2C] dark:text-[#C4C7C5]">
+                        <NeuralLogo size={22} active />
                         <span>{pane.name} is generating...</span>
                       </div>
                     )}
@@ -1185,7 +1452,7 @@ export default function App() {
           </div>
         </main>
 
-        {/* Gemini-style Floating Command Input Bar */}
+        {/* Floating Command Input Bar */}
         <footer className="px-4 pb-4 pt-1">
           <form onSubmit={handleSendCommand} className="mx-auto max-w-4xl space-y-2">
             {showSystemPrompt && (
@@ -1252,16 +1519,16 @@ export default function App() {
 
       {/* Material 3 Dialog: API Keys */}
       {showKeysModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]">
-          <div className="w-full max-w-lg rounded-[28px] bg-[#F8FAFD] p-6 shadow-2xl dark:bg-[#282A2C]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+          <div className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-[28px] bg-[#F8FAFD] p-6 shadow-2xl dark:bg-[#282A2C]">
             <div className="flex items-start justify-between">
               <div>
                 <h2 className="font-display text-xl font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                  API Keys
+                  API Keys & Live Models
                 </h2>
                 <p className="mt-1 text-xs text-[#444746] dark:text-[#C4C7C5]">
-                  Keys stay in your browser&apos;s local storage and are sent only when calling that
-                  provider.
+                  Keys stay in your browser&apos;s local storage. Tap refresh to load your
+                  account&apos;s exact live model IDs.
                 </p>
               </div>
               <button
@@ -1272,24 +1539,45 @@ export default function App() {
               </button>
             </div>
 
-            <div className="mt-5 space-y-3.5">
-              {(['openai', 'gemini', 'anthropic', 'perplexity', 'custom'] as ProviderType[]).map(
-                (prov) => {
-                  const preset = PROVIDER_PRESETS[prov];
-                  return (
-                    <div key={prov}>
-                      <label className="mb-1.5 flex items-center justify-between text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+            <div className="mt-4 flex-1 space-y-3.5 overflow-y-auto pr-1">
+              {PROVIDER_ORDER.filter((p) => p !== 'custom').map((prov) => {
+                const preset = PROVIDER_PRESETS[prov];
+                const configured = Boolean(apiKeys[prov]?.trim() || serverProviders[prov]);
+                return (
+                  <div key={prov}>
+                    <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: preset.accentColor }}
+                        />
                         <span>{preset.label}</span>
-                        {apiKeys[prov] ? (
-                          <span className="text-[11px] text-[#137333] dark:text-[#81C995]">
-                            Configured
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-[#747775] dark:text-[#8E918F]">
-                            Not set (Demo)
-                          </span>
+                        {preset.keyUrl && (
+                          <a
+                            href={preset.keyUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 text-[10px] font-normal text-[#0B57D0] hover:underline dark:text-[#A8C7FA]"
+                          >
+                            Get key <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
                         )}
-                      </label>
+                      </div>
+                      <span
+                        className={`text-[11px] ${
+                          configured
+                            ? 'text-[#137333] dark:text-[#81C995]'
+                            : 'text-[#747775] dark:text-[#8E918F]'
+                        }`}
+                      >
+                        {apiKeys[prov]?.trim()
+                          ? 'Configured'
+                          : serverProviders[prov]
+                          ? 'Server key active'
+                          : 'Demo'}
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
                       <input
                         type="password"
                         value={apiKeys[prov] || ''}
@@ -1297,15 +1585,55 @@ export default function App() {
                           setApiKeys((prev) => ({ ...prev, [prov]: e.target.value }))
                         }
                         placeholder={preset.keyPlaceholder}
-                        className="w-full rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2.5 text-xs text-[#1F1F1F] placeholder-[#747775] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
+                        className="flex-1 rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2 text-xs text-[#1F1F1F] placeholder-[#747775] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
                       />
+                      <button
+                        type="button"
+                        onClick={() => handleRefreshModels(prov, preset.baseUrl)}
+                        disabled={!configured || fetchingModelsFor === prov}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#C4C7C5] bg-white px-2.5 py-2 text-[11px] font-medium text-[#444746] hover:bg-[#F0F4F9] disabled:opacity-40 dark:border-[#444746] dark:bg-[#1E1F20] dark:text-[#C4C7C5]"
+                        title={`Load live models for ${preset.shortName}`}
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            fetchingModelsFor === prov ? 'animate-spin' : ''
+                          }`}
+                        />
+                        Models
+                      </button>
                     </div>
-                  );
-                }
+                  </div>
+                );
+              })}
+
+              {customPanes.length > 0 && (
+                <div className="border-t border-[#E1E3E1] pt-3 dark:border-[#3C4043]">
+                  <p className="mb-2 text-xs font-medium text-[#444746] dark:text-[#C4C7C5]">
+                    Custom AI Endpoint Keys
+                  </p>
+                  <div className="space-y-2.5">
+                    {customPanes.map((cp) => (
+                      <div key={cp.id}>
+                        <label className="mb-1 block text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                          {cp.name} ({cp.baseUrl})
+                        </label>
+                        <input
+                          type="password"
+                          value={apiKeys[cp.id] || ''}
+                          onChange={(e) =>
+                            setApiKeys((prev) => ({ ...prev, [cp.id]: e.target.value }))
+                          }
+                          placeholder="API key for this endpoint..."
+                          className="w-full rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2 text-xs text-[#1F1F1F] placeholder-[#747775] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
 
-            <div className="mt-6 flex justify-end">
+            <div className="mt-5 flex justify-end">
               <button
                 onClick={() => setShowKeysModal(false)}
                 className="rounded-full bg-[#0B57D0] px-6 py-2 text-xs font-medium text-white hover:bg-[#0842A0] dark:bg-[#A8C7FA] dark:text-[#062E6F] dark:hover:bg-[#8AB4F8]"
@@ -1317,16 +1645,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Material 3 Dialog: Add AI Chat */}
+      {/* Material 3 Dialog: Searchable AI Directory & Custom AI */}
       {showAddPaneModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]">
-          <form
-            onSubmit={handleAddPane}
-            className="w-full max-w-md rounded-[28px] bg-[#F8FAFD] p-6 shadow-2xl dark:bg-[#282A2C]"
-          >
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+          <div className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-[28px] bg-[#F8FAFD] p-6 shadow-2xl dark:bg-[#282A2C]">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xl font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                Add Parallel AI Chat
+                AI Directory
               </h2>
               <button
                 type="button"
@@ -1337,92 +1662,125 @@ export default function App() {
               </button>
             </div>
 
-            <div className="mt-5 space-y-3.5">
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                  Provider
-                </label>
-                <select
-                  value={newPaneProvider}
-                  onChange={(e) => {
-                    const p = e.target.value as ProviderType;
-                    setNewPaneProvider(p);
-                    setNewPaneModel(PROVIDER_PRESETS[p].defaultModel);
-                  }}
-                  className="w-full rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2.5 text-xs text-[#1F1F1F] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
-                >
-                  {Object.values(PROVIDER_PRESETS).map((p) => (
-                    <option key={p.provider} value={p.provider}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {/* Search bar */}
+            <div className="relative mt-4">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#747775]" />
+              <input
+                type="text"
+                value={directorySearch}
+                onChange={(e) => setDirectorySearch(e.target.value)}
+                placeholder="Search AIs (Groq, DeepSeek, Grok, Mistral, OpenRouter...)"
+                className="w-full rounded-full border border-[#C4C7C5] bg-white py-2.5 pl-10 pr-4 text-xs text-[#1F1F1F] outline-none focus:border-[#0B57D0] dark:border-[#444746] dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
+              />
+            </div>
 
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                  Chat Name
-                </label>
-                <input
-                  type="text"
-                  value={newPaneName}
-                  onChange={(e) => setNewPaneName(e.target.value)}
-                  placeholder={PROVIDER_PRESETS[newPaneProvider].label.split(' ')[0]}
-                  className="w-full rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2.5 text-xs text-[#1F1F1F] placeholder-[#747775] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
-                />
-              </div>
+            <div className="mt-4 flex-1 space-y-2 overflow-y-auto pr-1">
+              {filteredDirectoryProviders.map((prov) => {
+                const preset = PROVIDER_PRESETS[prov];
+                const existing = panes.find((p) => p.provider === prov);
+                return (
+                  <div
+                    key={prov}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-[#E1E3E1] bg-white px-3.5 py-2.5 dark:border-[#3C4043] dark:bg-[#1E1F20]"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: preset.accentColor }}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
+                          {preset.label}
+                        </div>
+                        <div className="truncate text-[11px] text-[#444746] dark:text-[#C4C7C5]">
+                          {preset.description}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {existing && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePane(existing.id)}
+                          className="rounded-full bg-[#FCE8E6] px-3 py-1 text-[11px] font-medium text-[#8C1D18] hover:bg-[#F9DEDC] dark:bg-[#601410] dark:text-[#F9DEDC]"
+                        >
+                          Remove
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleAddPresetPane(prov)}
+                        className="rounded-full bg-[#D3E3FD] px-3 py-1 text-[11px] font-medium text-[#041E49] hover:bg-[#C2D7FA] dark:bg-[#004A77] dark:text-[#C2E7FF]"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
 
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                  Model ID
-                </label>
-                <input
-                  type="text"
-                  value={newPaneModel}
-                  onChange={(e) => setNewPaneModel(e.target.value)}
-                  className="w-full rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2.5 text-xs text-[#1F1F1F] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
-                />
-              </div>
-
-              {newPaneProvider === 'custom' && (
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                    OpenAI-Compatible Base URL
-                  </label>
+              {/* Custom OpenAI-compatible form */}
+              <form
+                onSubmit={handleAddCustomPane}
+                className="mt-3 space-y-2.5 rounded-2xl border border-dashed border-[#C4C7C5] bg-white/70 p-3.5 dark:border-[#444746] dark:bg-[#1E1F20]/70"
+              >
+                <div className="text-xs font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
+                  Custom OpenAI-Compatible Endpoint
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={newPaneName}
+                    onChange={(e) => setNewPaneName(e.target.value)}
+                    placeholder="Display name"
+                    className="rounded-xl border border-[#747775]/40 bg-white px-3 py-2 text-xs text-[#1F1F1F] outline-none focus:border-[#0B57D0] dark:bg-[#131314] dark:text-[#E3E3E3]"
+                  />
+                  <input
+                    type="text"
+                    value={newPaneModel}
+                    onChange={(e) => {
+                      setNewPaneProvider('custom');
+                      setNewPaneModel(e.target.value);
+                    }}
+                    placeholder="Model ID"
+                    className="rounded-xl border border-[#747775]/40 bg-white px-3 py-2 text-xs text-[#1F1F1F] outline-none focus:border-[#0B57D0] dark:bg-[#131314] dark:text-[#E3E3E3]"
+                  />
+                </div>
+                <div className="flex gap-2">
                   <input
                     type="url"
                     required
                     value={newPaneBaseUrl}
                     onChange={(e) => setNewPaneBaseUrl(e.target.value)}
-                    placeholder="https://api.groq.com/openai/v1"
-                    className="w-full rounded-xl border border-[#747775]/50 bg-white px-3.5 py-2.5 text-xs text-[#1F1F1F] placeholder-[#747775] outline-none focus:border-2 focus:border-[#0B57D0] dark:border-[#8E918F]/50 dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:focus:border-[#A8C7FA]"
+                    placeholder="https://api.example.com/v1"
+                    className="flex-1 rounded-xl border border-[#747775]/40 bg-white px-3 py-2 text-xs text-[#1F1F1F] outline-none focus:border-[#0B57D0] dark:bg-[#131314] dark:text-[#E3E3E3]"
                   />
+                  <button
+                    type="submit"
+                    className="rounded-full bg-[#0B57D0] px-4 py-2 text-xs font-medium text-white hover:bg-[#0842A0] dark:bg-[#A8C7FA] dark:text-[#062E6F]"
+                  >
+                    Add
+                  </button>
                 </div>
-              )}
+              </form>
             </div>
 
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end">
               <button
                 type="button"
                 onClick={() => setShowAddPaneModal(false)}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[#0B57D0] hover:bg-[#0B57D0]/[0.08] dark:text-[#A8C7FA] dark:hover:bg-[#A8C7FA]/[0.08]"
+                className="rounded-full px-5 py-2 text-xs font-medium text-[#0B57D0] hover:bg-[#0B57D0]/[0.08] dark:text-[#A8C7FA]"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-full bg-[#0B57D0] px-5 py-2 text-xs font-medium text-white hover:bg-[#0842A0] dark:bg-[#A8C7FA] dark:text-[#062E6F] dark:hover:bg-[#8AB4F8]"
-              >
-                Add Chat
+                Done
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
 
       {/* Material 3 Snackbar */}
       {toast && (
-        <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#303030] px-4 py-2.5 text-xs font-medium text-[#F2F2F2] shadow-lg dark:bg-[#E3E3E3] dark:text-[#1F1F1F]">
+        <div className="animate-neural-fade-up fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#303030] px-4 py-2.5 text-xs font-medium text-[#F2F2F2] shadow-lg dark:bg-[#E3E3E3] dark:text-[#1F1F1F]">
           {toast}
         </div>
       )}

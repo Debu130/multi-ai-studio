@@ -19,7 +19,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Simple sliding-window rate limiter for /api/chat (60 req/min per IP)
+// Simple sliding-window rate limiter (60 req/min per IP)
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 const rateBuckets = new Map();
@@ -47,6 +47,20 @@ const ENV_KEY_MAP = {
   gemini: 'GEMINI_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
   perplexity: 'PERPLEXITY_API_KEY',
+  groq: 'GROQ_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY',
+  xai: 'XAI_API_KEY',
+  mistral: 'MISTRAL_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+};
+
+const OPENAI_COMPAT_BASE_URLS = {
+  openai: 'https://api.openai.com/v1',
+  groq: 'https://api.groq.com/openai/v1',
+  deepseek: 'https://api.deepseek.com',
+  xai: 'https://api.x.ai/v1',
+  mistral: 'https://api.mistral.ai/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
 };
 
 function isSafeExternalHttpsUrl(rawUrl) {
@@ -74,9 +88,29 @@ function isSafeExternalHttpsUrl(rawUrl) {
   }
 }
 
-function sanitizeMessages(messages) {
+function normalizeChatCompletionsUrl(rawBase) {
+  const trimmed = rawBase.trim().replace(/\/+$/, '');
+  if (trimmed.endsWith('/chat/completions')) return trimmed;
+  if (trimmed.endsWith('/v1') || trimmed.includes('api.deepseek.com')) {
+    return `${trimmed}/chat/completions`;
+  }
+  return `${trimmed}/v1/chat/completions`;
+}
+
+function normalizeModelsUrl(rawBase) {
+  const trimmed = rawBase.trim().replace(/\/+$/, '');
+  if (trimmed.endsWith('/chat/completions')) {
+    return trimmed.replace(/\/chat\/completions$/, '/models');
+  }
+  if (trimmed.endsWith('/v1') || trimmed.includes('api.deepseek.com')) {
+    return `${trimmed}/models`;
+  }
+  return `${trimmed}/v1/models`;
+}
+
+function sanitizeAndNormalizeMessages(messages) {
   if (!Array.isArray(messages)) return [];
-  return messages
+  const filtered = messages
     .slice(-100)
     .filter(
       (m) =>
@@ -89,6 +123,52 @@ function sanitizeMessages(messages) {
       role: m.role,
       content: m.content.slice(0, 60_000),
     }));
+
+  // Ensure messages start with 'user' and alternate strictly (required by Anthropic, Gemini, Perplexity)
+  const merged = [];
+  for (const msg of filtered) {
+    if (merged.length === 0 && msg.role === 'assistant') continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === msg.role) {
+      prev.content = `${prev.content}\n\n${msg.content}`;
+    } else {
+      merged.push(msg);
+    }
+  }
+  return merged;
+}
+
+function isTemperatureError(msg) {
+  const lower = String(msg || '').toLowerCase();
+  return (
+    lower.includes('temperature') ||
+    lower.includes('sampling') ||
+    lower.includes('unsupported parameter') ||
+    lower.includes('unsupported_parameter')
+  );
+}
+
+function extractPerplexityText(data) {
+  let text = data?.choices?.[0]?.message?.content || '';
+  if (!text && typeof data?.output_text === 'string') {
+    text = data.output_text;
+  }
+  if (!text && Array.isArray(data?.output)) {
+    const parts = [];
+    for (const item of data.output) {
+      if (Array.isArray(item?.content)) {
+        for (const c of item.content) {
+          if (typeof c?.text === 'string') parts.push(c.text);
+        }
+      }
+    }
+    text = parts.join('\n');
+  }
+  if (Array.isArray(data?.citations) && data.citations.length > 0) {
+    const refs = data.citations.map((url, idx) => `[${idx + 1}] ${url}`).join('\n');
+    text = `${text}\n\n**Sources:**\n${refs}`;
+  }
+  return text;
 }
 
 async function fetchWithTimeout(url, options, timeoutMs = 60_000) {
@@ -101,8 +181,115 @@ async function fetchWithTimeout(url, options, timeoutMs = 60_000) {
   }
 }
 
+async function parseJsonSafe(res) {
+  const text = await res.text().catch(() => '');
+  try {
+    return { data: JSON.parse(text), raw: text };
+  } catch {
+    return { data: null, raw: text };
+  }
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: Date.now() });
+});
+
+// Safe boolean indicator of server-side configured providers (never exposes keys)
+app.get('/api/providers', (_req, res) => {
+  const providers = {};
+  for (const [provider, envVar] of Object.entries(ENV_KEY_MAP)) {
+    providers[provider] = Boolean(process.env[envVar]);
+  }
+  res.json({ providers });
+});
+
+// Dynamic live model listing for any user-supplied API key
+app.post('/api/models', checkRateLimit, async (req, res) => {
+  try {
+    const { provider, apiKey: bodyKey, baseUrl } = req.body || {};
+    if (!provider || typeof provider !== 'string') {
+      return res.status(400).json({ error: 'Provider is required.' });
+    }
+    const envKeyName = ENV_KEY_MAP[provider];
+    const apiKey =
+      (typeof bodyKey === 'string' && bodyKey.trim()) ||
+      (envKeyName ? process.env[envKeyName] : '');
+    if (!apiKey) {
+      return res.status(400).json({ error: `Missing API key for ${provider}.` });
+    }
+
+    let models = [];
+    if (provider === 'gemini') {
+      const upstream = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`,
+        { method: 'GET' },
+        15_000
+      );
+      const { data } = await parseJsonSafe(upstream);
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: data?.error?.message || `Gemini error (${upstream.status})` });
+      }
+      models = (data?.models || [])
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter(Boolean);
+    } else if (provider === 'anthropic') {
+      const upstream = await fetchWithTimeout(
+        'https://api.anthropic.com/v1/models?limit=50',
+        {
+          method: 'GET',
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+        },
+        15_000
+      );
+      const { data } = await parseJsonSafe(upstream);
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: data?.error?.message || `Anthropic error (${upstream.status})` });
+      }
+      models = (data?.data || []).map((m) => m.id).filter(Boolean);
+    } else if (provider === 'perplexity') {
+      const upstream = await fetchWithTimeout(
+        'https://api.perplexity.ai/v1/models',
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}` },
+        },
+        15_000
+      );
+      const { data } = await parseJsonSafe(upstream);
+      if (upstream.ok && Array.isArray(data?.data)) {
+        models = data.data.map((m) => m.id).filter(Boolean);
+      }
+    } else if (OPENAI_COMPAT_BASE_URLS[provider] || provider === 'custom') {
+      let base = OPENAI_COMPAT_BASE_URLS[provider];
+      if (provider === 'custom') {
+        if (!baseUrl || typeof baseUrl !== 'string' || !isSafeExternalHttpsUrl(baseUrl.trim())) {
+          return res.status(400).json({ error: 'Custom provider requires a valid public HTTPS Base URL.' });
+        }
+        base = baseUrl.trim();
+      }
+      const upstream = await fetchWithTimeout(
+        normalizeModelsUrl(base),
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}` },
+        },
+        15_000
+      );
+      const { data } = await parseJsonSafe(upstream);
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({ error: data?.error?.message || `Models fetch failed (${upstream.status})` });
+      }
+      models = (data?.data || []).map((m) => m.id).filter(Boolean).sort();
+    }
+
+    return res.json({ models });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list models' });
+  }
 });
 
 app.post('/api/chat', checkRateLimit, async (req, res) => {
@@ -122,9 +309,9 @@ app.post('/api/chat', checkRateLimit, async (req, res) => {
       return res.status(400).json({ error: 'Both provider and model are required.' });
     }
 
-    const messages = sanitizeMessages(rawMessages);
+    const messages = sanitizeAndNormalizeMessages(rawMessages);
     if (messages.length === 0) {
-      return res.status(400).json({ error: 'At least one message is required.' });
+      return res.status(400).json({ error: 'At least one user message is required.' });
     }
 
     const temperature =
@@ -143,99 +330,175 @@ app.post('/api/chat', checkRateLimit, async (req, res) => {
       });
     }
 
+    const cleanModel = model.trim();
+    const cleanSystem = systemPrompt && String(systemPrompt).trim() ? String(systemPrompt).trim().slice(0, 8000) : '';
     let reply = '';
     let usage = undefined;
 
-    if (provider === 'openai' || provider === 'perplexity' || provider === 'custom') {
-      let endpoint = 'https://api.openai.com/v1/chat/completions';
-      if (provider === 'perplexity') {
-        endpoint = 'https://api.perplexity.ai/chat/completions';
-      } else if (provider === 'custom') {
+    if (provider === 'perplexity') {
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      };
+      const isLegacySonar = /^sonar/i.test(cleanModel);
+      const tryAgentApi = async () =>
+        fetchWithTimeout('https://api.perplexity.ai/v1/agent', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: cleanModel,
+            input: messages.map((m) => ({ role: m.role, content: m.content })),
+            ...(cleanSystem ? { instructions: cleanSystem } : {}),
+          }),
+        });
+      const trySonarApi = async () =>
+        fetchWithTimeout('https://api.perplexity.ai/chat/completions', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: cleanModel,
+            messages: cleanSystem ? [{ role: 'system', content: cleanSystem }, ...messages] : messages,
+          }),
+        });
+
+      let upstream = isLegacySonar ? await trySonarApi() : await tryAgentApi();
+      let { data, raw } = await parseJsonSafe(upstream);
+
+      // Graceful fallback between legacy Sonar and Agent API if endpoint/model mismatch
+      if (!upstream.ok && (upstream.status === 400 || upstream.status === 404)) {
+        const fallback = isLegacySonar ? await tryAgentApi() : await trySonarApi();
+        const fbParsed = await parseJsonSafe(fallback);
+        if (fallback.ok) {
+          upstream = fallback;
+          data = fbParsed.data;
+          raw = fbParsed.raw;
+        }
+      }
+
+      if (!upstream.ok) {
+        const msg =
+          data?.error?.message ||
+          data?.detail ||
+          `Upstream Perplexity error (${upstream.status}): ${raw.slice(0, 160)}`;
+        return res.status(upstream.status).json({ error: msg });
+      }
+
+      reply = extractPerplexityText(data || {});
+      usage = data?.usage;
+    } else if (OPENAI_COMPAT_BASE_URLS[provider] || provider === 'custom') {
+      let endpoint = '';
+      if (provider === 'custom') {
         if (!baseUrl || typeof baseUrl !== 'string' || !isSafeExternalHttpsUrl(baseUrl.trim())) {
           return res.status(400).json({
             error: 'Custom provider requires a valid public HTTPS Base URL.',
           });
         }
-        const trimmed = baseUrl.trim().replace(/\/+$/, '');
-        endpoint = trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`;
+        endpoint = normalizeChatCompletionsUrl(baseUrl.trim());
+      } else {
+        endpoint = normalizeChatCompletionsUrl(OPENAI_COMPAT_BASE_URLS[provider]);
       }
 
-      const payloadMessages = systemPrompt
-        ? [{ role: 'system', content: String(systemPrompt).slice(0, 8000) }, ...messages]
+      const payloadMessages = cleanSystem
+        ? [{ role: 'system', content: cleanSystem }, ...messages]
         : messages;
 
-      const upstream = await fetchWithTimeout(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: model.trim(),
-          messages: payloadMessages,
-          temperature,
-        }),
-      });
+      const isReasoning = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(cleanModel);
+      const sendReq = async (includeTemp) =>
+        fetchWithTimeout(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+            ...(provider === 'openrouter' ? { 'X-Title': 'Multi-AI Studio' } : {}),
+          },
+          body: JSON.stringify({
+            model: cleanModel,
+            messages: payloadMessages,
+            ...(includeTemp ? { temperature } : {}),
+          }),
+        });
 
-      const data = await upstream.json().catch(() => ({}));
+      let upstream = await sendReq(!isReasoning);
+      let { data, raw } = await parseJsonSafe(upstream);
+      if (upstream.status === 400 && isTemperatureError(data?.error?.message || raw)) {
+        upstream = await sendReq(false);
+        ({ data, raw } = await parseJsonSafe(upstream));
+      }
+
       if (!upstream.ok) {
         const msg =
-          data?.error?.message || data?.detail || `Upstream ${provider} error (${upstream.status})`;
+          data?.error?.message ||
+          data?.detail ||
+          `Upstream ${provider} error (${upstream.status}): ${raw.slice(0, 160)}`;
         return res.status(upstream.status).json({ error: msg });
       }
 
       reply = data?.choices?.[0]?.message?.content ?? '';
-      if (provider === 'perplexity' && Array.isArray(data?.citations) && data.citations.length > 0) {
-        const refs = data.citations.map((url, idx) => `[${idx + 1}] ${url}`).join('\n');
-        reply = `${reply}\n\n**Sources:**\n${refs}`;
-      }
       usage = data?.usage;
     } else if (provider === 'gemini') {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model.trim()
+        cleanModel
       )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      const contents = messages.map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
-
-      const body = {
-        contents,
-        generationConfig: { temperature },
-      };
-      if (systemPrompt && String(systemPrompt).trim()) {
-        body.systemInstruction = {
-          parts: [{ text: String(systemPrompt).trim().slice(0, 8000) }],
+      const buildBody = (includeTemp) => {
+        const body = {
+          contents: messages.map((m) => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: m.content }],
+          })),
         };
-      }
+        if (includeTemp) body.generationConfig = { temperature };
+        if (cleanSystem) {
+          body.systemInstruction = { parts: [{ text: cleanSystem }] };
+        }
+        return body;
+      };
 
-      const upstream = await fetchWithTimeout(endpoint, {
+      const isNewGemini = /^gemini-(3|4|helium|carbon|neon)/i.test(cleanModel);
+      let upstream = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(buildBody(!isNewGemini)),
       });
+      let { data, raw } = await parseJsonSafe(upstream);
+      if (upstream.status === 400 && isTemperatureError(data?.error?.message || raw)) {
+        upstream = await fetchWithTimeout(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildBody(false)),
+        });
+        ({ data, raw } = await parseJsonSafe(upstream));
+      }
 
-      const data = await upstream.json().catch(() => ({}));
       if (!upstream.ok) {
-        const msg = data?.error?.message || `Upstream Gemini error (${upstream.status})`;
+        const msg = data?.error?.message || `Upstream Gemini error (${upstream.status}): ${raw.slice(0, 160)}`;
         return res.status(upstream.status).json({ error: msg });
       }
 
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      reply = parts.map((p) => p.text || '').join('');
+      const candidate = data?.candidates?.[0];
+      const parts = candidate?.content?.parts || [];
+      reply = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('');
+      if (!reply && data?.promptFeedback?.blockReason) {
+        reply = `*(Blocked by safety filter: ${data.promptFeedback.blockReason})*`;
+      } else if (!reply && candidate?.finishReason && candidate.finishReason !== 'STOP') {
+        reply = `*(Generation stopped: ${candidate.finishReason})*`;
+      }
       usage = data?.usageMetadata;
     } else if (provider === 'anthropic') {
       const endpoint = 'https://api.anthropic.com/v1/messages';
-      const body = {
-        model: model.trim(),
-        max_tokens: 4096,
-        temperature,
-        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+      const buildBody = (includeTemp) => {
+        const body = {
+          model: cleanModel,
+          max_tokens: 4096,
+          messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        };
+        if (includeTemp) body.temperature = temperature;
+        if (cleanSystem) body.system = cleanSystem;
+        return body;
       };
-      if (systemPrompt && String(systemPrompt).trim()) {
-        body.system = String(systemPrompt).trim().slice(0, 8000);
-      }
 
       const upstream = await fetchWithTimeout(endpoint, {
         method: 'POST',
@@ -244,12 +507,13 @@ app.post('/api/chat', checkRateLimit, async (req, res) => {
           'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(buildBody(false)),
       });
 
-      const data = await upstream.json().catch(() => ({}));
+      const { data, raw } = await parseJsonSafe(upstream);
       if (!upstream.ok) {
-        const msg = data?.error?.message || `Upstream Anthropic error (${upstream.status})`;
+        const msg =
+          data?.error?.message || `Upstream Anthropic error (${upstream.status}): ${raw.slice(0, 160)}`;
         return res.status(upstream.status).json({ error: msg });
       }
 

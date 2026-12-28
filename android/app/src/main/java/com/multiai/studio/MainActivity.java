@@ -1,29 +1,44 @@
 package com.multiai.studio;
 
-import android.animation.AnimatorSet;
-import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.AccelerateDecelerateInterpolator;
+import android.view.Window;
+import android.view.animation.LinearInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -47,15 +62,21 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String PREFS_NAME = "multi_ai_prefs";
-    private static final String KEY_PANES = "saved_panes_v1";
-    private static final String CHROME_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+    private static final String KEY_PANES = "saved_panes_v2";
+    private static final int FILE_CHOOSER_REQUEST = 1001;
+
+    private static final String MOBILE_CHROME_UA =
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36";
+    private static final String DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
     private static class DirectoryEntry {
         final String id;
@@ -78,19 +99,194 @@ public class MainActivity extends AppCompatActivity {
             new DirectoryEntry("gemini", "Gemini", "https://gemini.google.com/app", "Google · Free & Advanced", Color.parseColor("#1A73E8")),
             new DirectoryEntry("claude", "Claude", "https://claude.ai", "Anthropic · Free & Pro", Color.parseColor("#D97706")),
             new DirectoryEntry("perplexity", "Perplexity", "https://www.perplexity.ai", "Web-grounded AI search", Color.parseColor("#007B83")),
-            new DirectoryEntry("groq", "Groq", "https://groq.com", "Ultra-fast Llama & Mixtral", Color.parseColor("#F55036")),
+            new DirectoryEntry("groq", "Groq", "https://console.groq.com/playground", "GroqCloud Playground · Fast LPUs", Color.parseColor("#F55036")),
             new DirectoryEntry("grok", "Grok", "https://grok.com", "xAI · Grok assistant", Color.parseColor("#1F1F1F")),
-            new DirectoryEntry("deepseek", "DeepSeek", "https://chat.deepseek.com", "DeepSeek R1 & V3", Color.parseColor("#4D6BFE")),
+            new DirectoryEntry("deepseek", "DeepSeek", "https://chat.deepseek.com", "DeepSeek V4 & Flash", Color.parseColor("#4D6BFE")),
             new DirectoryEntry("copilot", "Copilot", "https://copilot.microsoft.com", "Microsoft Copilot", Color.parseColor("#0078D4")),
             new DirectoryEntry("mistral", "Le Chat", "https://chat.mistral.ai", "Mistral AI", Color.parseColor("#FA520F")),
             new DirectoryEntry("meta", "Meta AI", "https://www.meta.ai", "Llama by Meta", Color.parseColor("#0668E1")),
+            new DirectoryEntry("openrouter", "OpenRouter", "https://openrouter.ai/chat", "100+ free & paid models", Color.parseColor("#6366F1")),
             new DirectoryEntry("poe", "Poe", "https://poe.com", "Multi-model bots", Color.parseColor("#5B4FE9")),
             new DirectoryEntry("huggingchat", "HuggingChat", "https://huggingface.co/chat", "Open-source models", Color.parseColor("#FF9D00")),
             new DirectoryEntry("qwen", "Qwen Chat", "https://chat.qwen.ai", "Alibaba Qwen models", Color.parseColor("#6366F1")),
             new DirectoryEntry("you", "You.com", "https://you.com", "AI search & research", Color.parseColor("#3B82F6")),
-            new DirectoryEntry("kimi", "Kimi", "https://kimi.ai", "Long-context assistant", Color.parseColor("#0EA5E9")),
+            new DirectoryEntry("kimi", "Kimi", "https://www.kimi.ai/en", "Long-context assistant", Color.parseColor("#0EA5E9")),
             new DirectoryEntry("pi", "Pi", "https://pi.ai", "Inflection conversational AI", Color.parseColor("#16A34A"))
     };
+
+    /**
+     * Hardware-accelerated neural-network orbital loader drawn on Canvas around the app emblem.
+     */
+    private static class NeuralOrbitView extends View {
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint nodePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint shimmerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF arcRect = new RectF();
+        private final boolean compact;
+        private float angle = 0f;
+        private float ripple = 0f;
+        private ValueAnimator animator;
+
+        NeuralOrbitView(Context context, boolean compact) {
+            super(context);
+            this.compact = compact;
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeWidth(compact ? 3f : 4f);
+            arcPaint.setStyle(Paint.Style.STROKE);
+            arcPaint.setStrokeCap(Paint.Cap.ROUND);
+            arcPaint.setStrokeWidth(compact ? 4.5f : 6.5f);
+            nodePaint.setStyle(Paint.Style.FILL);
+            nodePaint.setColor(Color.parseColor("#7DD3FC"));
+            shimmerPaint.setStyle(Paint.Style.FILL);
+        }
+
+        void startAnimation() {
+            if (animator != null && animator.isRunning()) return;
+            animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(compact ? 1400 : 2200);
+            animator.setRepeatCount(ValueAnimator.INFINITE);
+            animator.setInterpolator(new LinearInterpolator());
+            animator.addUpdateListener(anim -> {
+                float v = (float) anim.getAnimatedValue();
+                angle = v * 360f;
+                ripple = v;
+                invalidate();
+            });
+            animator.start();
+        }
+
+        void stopAnimation() {
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (getVisibility() == View.VISIBLE && !compact) {
+                startAnimation();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stopAnimation();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float maxR = Math.min(cx, cy);
+            if (maxR <= 0) return;
+
+            if (!compact) {
+                // Two staggered expanding energy ripples
+                for (int i = 0; i < 2; i++) {
+                    float p = (ripple + i * 0.5f) % 1f;
+                    float r = maxR * (0.48f + p * 0.48f);
+                    int alpha = (int) ((1f - p) * 110);
+                    ringPaint.setColor(Color.argb(alpha, 56, 189, 248));
+                    canvas.drawCircle(cx, cy, r, ringPaint);
+                }
+
+                // Subtle dashed-feel outer orbit ring
+                ringPaint.setColor(Color.argb(45, 125, 211, 252));
+                canvas.drawCircle(cx, cy, maxR * 0.68f, ringPaint);
+            }
+
+            // Rotating glowing cyan-to-Google-blue sweep arc
+            float arcR = compact ? maxR * 0.88f : maxR * 0.60f;
+            arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR);
+            canvas.save();
+            canvas.rotate(angle, cx, cy);
+            Shader sweep = new SweepGradient(
+                    cx,
+                    cy,
+                    new int[]{
+                            Color.TRANSPARENT,
+                            Color.argb(60, 26, 115, 232),
+                            Color.parseColor("#38BDF8"),
+                            Color.parseColor("#BAE6FD")
+                    },
+                    new float[]{0f, 0.55f, 0.88f, 1f}
+            );
+            arcPaint.setShader(sweep);
+            canvas.drawArc(arcRect, 0, 340, false, arcPaint);
+
+            if (!compact) {
+                // Orbiting synapse dots
+                float dotR = 7f;
+                canvas.drawCircle(cx + arcR, cy, dotR, nodePaint);
+                nodePaint.setAlpha(140);
+                canvas.drawCircle(cx - arcR * 0.68f, cy + arcR * 0.68f, 4.5f, nodePaint);
+                nodePaint.setAlpha(255);
+            }
+            canvas.restore();
+        }
+    }
+
+    private static class ShimmerBarView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float progress = 0f;
+        private ValueAnimator animator;
+
+        ShimmerBarView(Context context) {
+            super(context);
+        }
+
+        void start() {
+            if (animator != null && animator.isRunning()) return;
+            animator = ValueAnimator.ofFloat(-0.5f, 1.5f);
+            animator.setDuration(1300);
+            animator.setRepeatCount(ValueAnimator.INFINITE);
+            animator.setInterpolator(new LinearInterpolator());
+            animator.addUpdateListener(a -> {
+                progress = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        void stop() {
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            stop();
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            paint.setShader(null);
+            paint.setColor(Color.argb(38, 255, 255, 255));
+            canvas.drawRoundRect(0, 0, w, h, h / 2f, h / 2f, paint);
+
+            float segW = w * 0.45f;
+            float left = (progress - 0.5f) * w;
+            paint.setShader(new LinearGradient(
+                    left, 0, left + segW, 0,
+                    new int[]{Color.TRANSPARENT, Color.parseColor("#38BDF8"), Color.parseColor("#1A73E8"), Color.TRANSPARENT},
+                    null, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(Math.max(0, left), 0, Math.min(w, left + segW), h, h / 2f, h / 2f, paint);
+        }
+    }
 
     private static class AIPaneItem {
         String id;
@@ -99,10 +295,12 @@ public class MainActivity extends AppCompatActivity {
         int accentColor;
         boolean enabled = true;
         boolean loading = false;
+        boolean desktopMode = false;
         WebView webView;
         LinearLayout cardView;
         ProgressBar progressBar;
         TextView chipView;
+        TextView modeBtn;
     }
 
     private final List<AIPaneItem> panes = new ArrayList<>();
@@ -116,8 +314,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView modeToggleBtn;
     private TextView countBadge;
     private EditText promptInput;
-    private ImageView headerLogo;
-    private ObjectAnimator headerPulseAnim;
+    private NeuralOrbitView headerSpinner;
+    private ValueCallback<Uri[]> filePathCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -133,6 +331,47 @@ public class MainActivity extends AppCompatActivity {
         loadSavedOrDefaultPanes();
         renderAllPanes();
         showLaunchLoadingAnimation();
+    }
+
+    @Override
+    protected void onPause() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        for (AIPaneItem p : panes) {
+            if (p.webView != null) {
+                try {
+                    ViewGroup parent = (ViewGroup) p.webView.getParent();
+                    if (parent != null) parent.removeView(p.webView);
+                    p.webView.destroy();
+                } catch (Throwable ignored) {
+                }
+                p.webView = null;
+            }
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == FILE_CHOOSER_REQUEST && filePathCallback != null) {
+            Uri[] results = null;
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                String dataString = data.getDataString();
+                if (dataString != null) {
+                    results = new Uri[]{Uri.parse(dataString)};
+                }
+            }
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
+        }
     }
 
     private int dp(int value) {
@@ -158,21 +397,24 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout mainLayout = new LinearLayout(this);
         mainLayout.setOrientation(LinearLayout.VERTICAL);
 
-        // Top App Bar (Material 3)
+        // Top App Bar
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(12), dp(10), dp(12), dp(8));
 
-        headerLogo = new ImageView(this);
-        headerLogo.setImageResource(R.drawable.app_logo);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(30), dp(30));
-        logoLp.setMarginEnd(dp(8));
-        topBar.addView(headerLogo, logoLp);
+        FrameLayout logoFrame = new FrameLayout(this);
+        headerSpinner = new NeuralOrbitView(this, true);
+        headerSpinner.setVisibility(View.INVISIBLE);
+        logoFrame.addView(headerSpinner, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
 
-        headerPulseAnim = ObjectAnimator.ofFloat(headerLogo, "alpha", 1f, 0.35f, 1f);
-        headerPulseAnim.setDuration(900);
-        headerPulseAnim.setRepeatCount(ValueAnimator.INFINITE);
+        ImageView headerLogo = new ImageView(this);
+        headerLogo.setImageResource(R.drawable.app_logo);
+        logoFrame.addView(headerLogo, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        logoLp.setMarginEnd(dp(6));
+        topBar.addView(logoFrame, logoLp);
 
         TextView title = new TextView(this);
         title.setText("Multi-AI");
@@ -244,7 +486,7 @@ public class MainActivity extends AppCompatActivity {
         mainLayout.addView(workspaceScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Floating Material 3 Bottom Command Bar
+        // Floating Bottom Command Bar
         LinearLayout bottomWrap = new LinearLayout(this);
         bottomWrap.setOrientation(LinearLayout.HORIZONTAL);
         bottomWrap.setGravity(Gravity.CENTER_VERTICAL);
@@ -300,21 +542,26 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout splash = new LinearLayout(this);
         splash.setOrientation(LinearLayout.VERTICAL);
         splash.setGravity(Gravity.CENTER);
-        splash.setBackgroundColor(Color.parseColor("#0A0E14"));
+        splash.setBackgroundColor(Color.parseColor("#060A10"));
+
+        FrameLayout emblemFrame = new FrameLayout(this);
+        NeuralOrbitView orbit = new NeuralOrbitView(this, false);
+        emblemFrame.addView(orbit, new FrameLayout.LayoutParams(dp(200), dp(200), Gravity.CENTER));
 
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.app_logo);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(120), dp(120));
-        splash.addView(logo, lp);
+        emblemFrame.addView(logo, new FrameLayout.LayoutParams(dp(106), dp(106), Gravity.CENTER));
+
+        splash.addView(emblemFrame, new LinearLayout.LayoutParams(dp(200), dp(200)));
 
         TextView brand = new TextView(this);
         brand.setText("Multi-AI");
         brand.setTextColor(Color.parseColor("#E3F2FD"));
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 25);
         brand.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.topMargin = dp(18);
+        bLp.topMargin = dp(10);
         splash.addView(brand, bLp);
 
         TextView sub = new TextView(this);
@@ -326,32 +573,41 @@ public class MainActivity extends AppCompatActivity {
         sLp.topMargin = dp(6);
         splash.addView(sub, sLp);
 
+        ShimmerBarView shimmer = new ShimmerBarView(this);
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(dp(160), dp(4));
+        shLp.topMargin = dp(18);
+        splash.addView(shimmer, shLp);
+
         rootFrame.addView(splash, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        ObjectAnimator sx = ObjectAnimator.ofFloat(logo, "scaleX", 0.90f, 1.08f, 0.90f);
-        ObjectAnimator sy = ObjectAnimator.ofFloat(logo, "scaleY", 0.90f, 1.08f, 0.90f);
-        ObjectAnimator al = ObjectAnimator.ofFloat(logo, "alpha", 0.75f, 1f, 0.75f);
-        sx.setRepeatCount(ValueAnimator.INFINITE);
-        sy.setRepeatCount(ValueAnimator.INFINITE);
-        al.setRepeatCount(ValueAnimator.INFINITE);
+        orbit.startAnimation();
+        shimmer.start();
 
-        AnimatorSet pulse = new AnimatorSet();
-        pulse.playTogether(sx, sy, al);
-        pulse.setDuration(1100);
-        pulse.setInterpolator(new AccelerateDecelerateInterpolator());
-        pulse.start();
+        ValueAnimator breathe = ValueAnimator.ofFloat(0.94f, 1.05f, 0.94f);
+        breathe.setDuration(1800);
+        breathe.setRepeatCount(ValueAnimator.INFINITE);
+        breathe.addUpdateListener(a -> {
+            float sc = (float) a.getAnimatedValue();
+            logo.setScaleX(sc);
+            logo.setScaleY(sc);
+        });
+        breathe.start();
 
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             splash.animate()
                     .alpha(0f)
-                    .setDuration(350)
+                    .scaleX(1.04f)
+                    .scaleY(1.04f)
+                    .setDuration(380)
                     .withEndAction(() -> {
-                        pulse.cancel();
+                        breathe.cancel();
+                        orbit.stopAnimation();
+                        shimmer.stop();
                         rootFrame.removeView(splash);
                     })
                     .start();
-        }, 1250);
+        }, 1450);
     }
 
     private void updateHeaderLoadingState() {
@@ -363,17 +619,22 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (anyLoading) {
-            if (!headerPulseAnim.isRunning()) headerPulseAnim.start();
+            headerSpinner.setVisibility(View.VISIBLE);
+            headerSpinner.startAnimation();
         } else {
-            headerPulseAnim.cancel();
-            headerLogo.setAlpha(1f);
+            headerSpinner.stopAnimation();
+            headerSpinner.setVisibility(View.INVISIBLE);
         }
     }
 
     private void loadSavedOrDefaultPanes() {
         panes.clear();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        // Migrate old v1 saved groq URL if present
         String raw = prefs.getString(KEY_PANES, null);
+        if (raw == null) {
+            raw = prefs.getString("saved_panes_v1", null);
+        }
         if (raw != null) {
             try {
                 JSONArray arr = new JSONArray(raw);
@@ -382,9 +643,18 @@ public class MainActivity extends AppCompatActivity {
                     AIPaneItem item = new AIPaneItem();
                     item.id = o.optString("id", "pane-" + i);
                     item.name = o.optString("name", "AI");
-                    item.url = o.optString("url", "https://chatgpt.com");
+                    String url = o.optString("url", "https://chatgpt.com");
+                    // Fix old marketing Groq URL automatically
+                    if (url.equalsIgnoreCase("https://groq.com") || url.equalsIgnoreCase("https://groq.com/")) {
+                        url = "https://console.groq.com/playground";
+                    }
+                    if (url.equalsIgnoreCase("https://kimi.ai") || url.equalsIgnoreCase("https://kimi.ai/")) {
+                        url = "https://www.kimi.ai/en";
+                    }
+                    item.url = url;
                     item.accentColor = o.optInt("color", Color.parseColor("#1A73E8"));
                     item.enabled = o.optBoolean("enabled", true);
+                    item.desktopMode = o.optBoolean("desktopMode", false);
                     panes.add(item);
                 }
             } catch (JSONException ignored) {
@@ -419,6 +689,7 @@ public class MainActivity extends AppCompatActivity {
                 o.put("url", p.url);
                 o.put("color", p.accentColor);
                 o.put("enabled", p.enabled);
+                o.put("desktopMode", p.desktopMode);
                 arr.put(o);
             } catch (JSONException ignored) {
             }
@@ -430,7 +701,117 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private AIPaneItem buildPaneView(final AIPaneItem pane, final int index) {
+    private void configureWebViewSettings(WebView wv, boolean desktopMode) {
+        WebSettings ws = wv.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setUserAgentString(desktopMode ? DESKTOP_CHROME_UA : MOBILE_CHROME_UA);
+        ws.setSupportMultipleWindows(true);
+        ws.setJavaScriptCanOpenWindowsAutomatically(true);
+        ws.setLoadWithOverviewMode(desktopMode);
+        ws.setUseWideViewPort(desktopMode);
+        ws.setSupportZoom(true);
+        ws.setBuiltInZoomControls(true);
+        ws.setDisplayZoomControls(false);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        try {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Handles OAuth / Google Sign-In popup windows opened via window.open() or target="_blank"
+     * inside an AI WebView, keeping session cookies shared with the parent pane.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private void openAuthPopupDialog(final AIPaneItem parentPane, Message resultMsg) {
+        final Dialog popupDialog = new Dialog(this, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        popupDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setBackgroundColor(Color.WHITE);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Color.parseColor("#F0F4F9"));
+        bar.setPadding(dp(14), dp(10), dp(10), dp(10));
+
+        TextView barTitle = new TextView(this);
+        barTitle.setText("Sign in to " + parentPane.name);
+        barTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        barTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        barTitle.setTextColor(Color.parseColor("#1F1F1F"));
+        bar.addView(barTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final WebView popupWebView = new WebView(this);
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("Done");
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        closeBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        closeBtn.setTextColor(Color.WHITE);
+        closeBtn.setBackground(roundedBg(Color.parseColor("#0B57D0"), 99, 0, 0));
+        closeBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        closeBtn.setOnClickListener(v -> {
+            try {
+                CookieManager.getInstance().flush();
+            } catch (Throwable ignored) {
+            }
+            popupDialog.dismiss();
+            if (parentPane.webView != null) parentPane.webView.reload();
+        });
+        bar.addView(closeBtn);
+        container.addView(bar);
+
+        configureWebViewSettings(popupWebView, false);
+        popupWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return false;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                try {
+                    CookieManager.getInstance().flush();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        popupWebView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onCloseWindow(WebView window) {
+                try {
+                    CookieManager.getInstance().flush();
+                } catch (Throwable ignored) {
+                }
+                popupDialog.dismiss();
+                if (parentPane.webView != null) parentPane.webView.reload();
+            }
+        });
+
+        container.addView(popupWebView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        popupDialog.setContentView(container);
+        popupDialog.setOnDismissListener(d -> {
+            try {
+                popupWebView.destroy();
+            } catch (Throwable ignored) {
+            }
+        });
+        popupDialog.show();
+
+        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+        transport.setWebView(popupWebView);
+        resultMsg.sendToTarget();
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private AIPaneItem buildPaneView(final AIPaneItem pane) {
         TextView chip = new TextView(this);
         chip.setText(pane.name);
         chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -456,7 +837,7 @@ public class MainActivity extends AppCompatActivity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(Color.parseColor("#F8FAFD"));
-        header.setPadding(dp(8), dp(4), dp(8), dp(4));
+        header.setPadding(dp(4), dp(2), dp(6), dp(2));
 
         CheckBox cb = new CheckBox(this);
         cb.setChecked(pane.enabled);
@@ -470,7 +851,7 @@ public class MainActivity extends AppCompatActivity {
         View dot = new View(this);
         dot.setBackground(roundedBg(pane.accentColor, 99, 0, 0));
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dotLp.setMarginEnd(dp(6));
+        dotLp.setMarginEnd(dp(5));
         header.addView(dot, dotLp);
 
         TextView nameTv = new TextView(this);
@@ -482,11 +863,50 @@ public class MainActivity extends AppCompatActivity {
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Back button for OAuth login flows
+        TextView backBtn = new TextView(this);
+        backBtn.setText("‹");
+        backBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        backBtn.setTextColor(Color.parseColor("#444746"));
+        backBtn.setPadding(dp(6), dp(1), dp(6), dp(1));
+        backBtn.setOnClickListener(v -> {
+            if (pane.webView != null && pane.webView.canGoBack()) {
+                pane.webView.goBack();
+            }
+        });
+        header.addView(backBtn);
+
+        // Desktop / Mobile toggle
+        TextView uaBtn = new TextView(this);
+        uaBtn.setText(pane.desktopMode ? "D" : "M");
+        uaBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        uaBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        uaBtn.setTextColor(Color.parseColor(pane.desktopMode ? "#0B57D0" : "#444746"));
+        uaBtn.setBackground(roundedBg(
+                pane.desktopMode ? Color.parseColor("#D3E3FD") : Color.parseColor("#EEF2F6"),
+                6, 0, 0));
+        uaBtn.setPadding(dp(5), dp(2), dp(5), dp(2));
+        uaBtn.setOnClickListener(v -> {
+            pane.desktopMode = !pane.desktopMode;
+            uaBtn.setText(pane.desktopMode ? "D" : "M");
+            uaBtn.setTextColor(Color.parseColor(pane.desktopMode ? "#0B57D0" : "#444746"));
+            uaBtn.setBackground(roundedBg(
+                    pane.desktopMode ? Color.parseColor("#D3E3FD") : Color.parseColor("#EEF2F6"),
+                    6, 0, 0));
+            if (pane.webView != null) {
+                configureWebViewSettings(pane.webView, pane.desktopMode);
+                pane.webView.reload();
+            }
+            savePanesMetadata();
+        });
+        pane.modeBtn = uaBtn;
+        header.addView(uaBtn);
+
         TextView reloadBtn = new TextView(this);
         reloadBtn.setText("↻");
         reloadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         reloadBtn.setTextColor(Color.parseColor("#444746"));
-        reloadBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
+        reloadBtn.setPadding(dp(6), dp(2), dp(6), dp(2));
         reloadBtn.setOnClickListener(v -> {
             if (pane.webView != null) pane.webView.reload();
         });
@@ -494,9 +914,9 @@ public class MainActivity extends AppCompatActivity {
 
         TextView removeBtn = new TextView(this);
         removeBtn.setText("✕");
-        removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        removeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         removeBtn.setTextColor(Color.parseColor("#444746"));
-        removeBtn.setPadding(dp(8), dp(2), dp(6), dp(2));
+        removeBtn.setPadding(dp(5), dp(2), dp(5), dp(2));
         removeBtn.setOnClickListener(v -> removePane(pane));
         header.addView(removeBtn);
 
@@ -508,25 +928,29 @@ public class MainActivity extends AppCompatActivity {
         card.addView(pb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
         pane.progressBar = pb;
 
-        WebView wv = new WebView(this);
-        WebSettings ws = wv.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setDatabaseEnabled(true);
-        ws.setUserAgentString(CHROME_UA);
-        ws.setSupportMultipleWindows(false);
-        ws.setJavaScriptCanOpenWindowsAutomatically(true);
-        ws.setLoadWithOverviewMode(true);
-        ws.setUseWideViewPort(true);
+        WebView wv = createWebViewForPane(pane, pb);
+        pane.webView = wv;
+        card.addView(wv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        try {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
-        } catch (Throwable ignored) {
-        }
+        pane.cardView = card;
+        return pane;
+    }
+
+    private WebView createWebViewForPane(final AIPaneItem pane, final ProgressBar pb) {
+        WebView wv = new WebView(this);
+        configureWebViewSettings(wv, pane.desktopMode);
 
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri != null) {
+                    String scheme = uri.getScheme();
+                    if ("intent".equals(scheme) || "market".equals(scheme)) {
+                        return true;
+                    }
+                }
                 return false;
             }
 
@@ -539,6 +963,29 @@ public class MainActivity extends AppCompatActivity {
                 pane.loading = false;
                 pb.setVisibility(View.GONE);
                 updateHeaderLoadingState();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    // Recover cleanly when a heavy AI tab gets killed by Android low-memory killer
+                    ViewGroup parent = (ViewGroup) view.getParent();
+                    if (parent != null) {
+                        parent.removeView(view);
+                        try {
+                            view.destroy();
+                        } catch (Throwable ignored) {
+                        }
+                        WebView fresh = createWebViewForPane(pane, pb);
+                        pane.webView = fresh;
+                        parent.addView(fresh, new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                    }
+                    Toast.makeText(MainActivity.this,
+                            pane.name + " reloaded to free memory", Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+                return super.onRenderProcessGone(view, detail);
             }
         });
 
@@ -555,15 +1002,38 @@ public class MainActivity extends AppCompatActivity {
                 }
                 updateHeaderLoadingState();
             }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (resultMsg != null) {
+                    openAuthPopupDialog(pane, resultMsg);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean onShowFileChooser(
+                    WebView webView,
+                    ValueCallback<Uri[]> callback,
+                    FileChooserParams fileChooserParams) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                try {
+                    Intent intent = fileChooserParams.createIntent();
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
         });
 
         wv.loadUrl(pane.url);
-        pane.webView = wv;
-        card.addView(wv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        pane.cardView = card;
-        return pane;
+        return wv;
     }
 
     private void renderAllPanes() {
@@ -571,7 +1041,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < panes.size(); i++) {
             AIPaneItem pane = panes.get(i);
             if (pane.cardView == null) {
-                buildPaneView(pane, i);
+                buildPaneView(pane);
             }
             LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -594,6 +1064,7 @@ public class MainActivity extends AppCompatActivity {
             ViewGroup parent = (ViewGroup) pane.webView.getParent();
             if (parent != null) parent.removeView(pane.webView);
             pane.webView.destroy();
+            pane.webView = null;
         }
         panes.remove(pane);
         if (focusedIndex >= panes.size()) focusedIndex = Math.max(0, panes.size() - 1);
@@ -616,6 +1087,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateLayoutVisibility() {
+        try {
+            AutoTransition tr = new AutoTransition();
+            tr.setDuration(180);
+            TransitionManager.beginDelayedTransition(workspaceContainer, tr);
+        } catch (Throwable ignored) {
+        }
         workspaceContainer.removeAllViews();
 
         if (!gridMode) {
@@ -639,7 +1116,7 @@ public class MainActivity extends AppCompatActivity {
                     currentRow = new LinearLayout(this);
                     currentRow.setOrientation(LinearLayout.HORIZONTAL);
                     LinearLayout.LayoutParams rowLp = scrollableRows
-                            ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320))
+                            ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(340))
                             : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
                     workspaceContainer.addView(currentRow, rowLp);
                 }
@@ -672,11 +1149,50 @@ public class MainActivity extends AppCompatActivity {
         String text = promptInput.getText().toString().trim();
         if (text.isEmpty()) return;
 
-        int sentCount = 0;
-        String jsonText = JSONObject.quote(text);
+        List<AIPaneItem> targets = new ArrayList<>();
+        for (AIPaneItem p : panes) {
+            if (p.enabled && p.webView != null) {
+                targets.add(p);
+            }
+        }
 
+        if (targets.isEmpty()) {
+            Toast.makeText(this, "Enable at least 1 AI chat", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        String jsonText = JSONObject.quote(text);
+        // Host-aware editor injection supporting ProseMirror, Lexical, Quill, TipTap, React textareas & DeepSeek div[role=button]
         String js = "(function(){"
                 + "var prompt=" + jsonText + ";"
+                + "function isVisible(el){"
+                + "  if(!el)return false;"
+                + "  var r=el.getBoundingClientRect();"
+                + "  return r.width>0&&r.height>0;"
+                + "}"
+                + "function pickInput(){"
+                + "  var selectors=["
+                + "    '#prompt-textarea',"
+                + "    '#ask-input',"
+                + "    '#chat-input',"
+                + "    '#userInput',"
+                + "    'rich-textarea .ql-editor[contenteditable=\"true\"]',"
+                + "    '.ql-editor[contenteditable=\"true\"]',"
+                + "    'div.ProseMirror[contenteditable=\"true\"]',"
+                + "    'div[data-lexical-editor=\"true\"]',"
+                + "    'textarea[placeholder]',"
+                + "    'textarea',"
+                + "    'div[contenteditable=\"true\"][role=\"textbox\"]',"
+                + "    'div[contenteditable=\"true\"]'"
+                + "  ];"
+                + "  for(var i=0;i<selectors.length;i++){"
+                + "    var list=document.querySelectorAll(selectors[i]);"
+                + "    for(var j=0;j<list.length;j++){"
+                + "      if(isVisible(list[j]))return list[j];"
+                + "    }"
+                + "  }"
+                + "  return null;"
+                + "}"
                 + "function setVal(el,val){"
                 + "  el.focus();"
                 + "  if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){"
@@ -685,56 +1201,79 @@ public class MainActivity extends AppCompatActivity {
                 + "    if(desc&&desc.set){desc.set.call(el,val);}else{el.value=val;}"
                 + "    el.dispatchEvent(new Event('input',{bubbles:true}));"
                 + "    el.dispatchEvent(new Event('change',{bubbles:true}));"
-                + "  }else{"
-                + "    el.textContent=val;"
-                + "    el.dispatchEvent(new InputEvent('input',{bubbles:true,data:val,inputType:'insertText'}));"
+                + "    return true;"
                 + "  }"
+                + "  try{"
+                + "    var sel=window.getSelection();"
+                + "    var range=document.createRange();"
+                + "    range.selectNodeContents(el);"
+                + "    sel.removeAllRanges();"
+                + "    sel.addRange(range);"
+                + "    if(document.execCommand('insertText',false,val)){"
+                + "      el.dispatchEvent(new InputEvent('input',{bubbles:true,data:val,inputType:'insertText'}));"
+                + "      return true;"
+                + "    }"
+                + "  }catch(e){}"
+                + "  el.textContent=val;"
+                + "  el.dispatchEvent(new InputEvent('input',{bubbles:true,data:val,inputType:'insertText'}));"
+                + "  return true;"
                 + "}"
-                + "function clickSend(selectors){"
-                + "  for(var i=0;i<selectors.length;i++){"
-                + "    var b=document.querySelector(selectors[i]);"
-                + "    if(b&&!b.disabled){b.click();return true;}"
+                + "function clickSend(){"
+                + "  var btns=["
+                + "    'button[data-testid=\"send-button\"]',"
+                + "    'button[data-testid=\"composer-send-button\"]',"
+                + "    'button[aria-label=\"Send prompt\"]',"
+                + "    'button[aria-label=\"Send message\"]',"
+                + "    'button[aria-label*=\"Send\"]',"
+                + "    'button[aria-label*=\"Submit\"]',"
+                + "    'button.send-button',"
+                + "    'button[type=\"submit\"]',"
+                + "    'div[role=\"button\"][aria-disabled=\"false\"]:not([aria-label*=\"Attach\"]):not([aria-label*=\"Voice\"])'"
+                + "  ];"
+                + "  for(var i=0;i<btns.length;i++){"
+                + "    var nodes=document.querySelectorAll(btns[i]);"
+                + "    for(var j=nodes.length-1;j>=0;j--){"
+                + "      var b=nodes[j];"
+                + "      if(isVisible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'){"
+                + "        b.click();return true;"
+                + "      }"
+                + "    }"
                 + "  }"
                 + "  return false;"
                 + "}"
-                + "var el=document.querySelector('#prompt-textarea')"
-                + "  ||document.querySelector('.ql-editor[contenteditable=\"true\"]')"
-                + "  ||document.querySelector('div.ProseMirror[contenteditable=\"true\"]')"
-                + "  ||document.querySelector('textarea')"
-                + "  ||document.querySelector('div[contenteditable=\"true\"]');"
+                + "var el=pickInput();"
                 + "if(!el)return 'no-input';"
                 + "setVal(el,prompt);"
                 + "setTimeout(function(){"
-                + "  var ok=clickSend(["
-                + "    'button[data-testid=\"send-button\"]',"
-                + "    'button.send-button',"
-                + "    'button[aria-label*=\"Send\"]',"
-                + "    'button[aria-label*=\"Submit\"]',"
-                + "    'button[type=\"submit\"]'"
-                + "  ]);"
-                + "  if(!ok){"
-                + "    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
+                + "  if(!clickSend()){"
+                + "    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));"
+                + "    el.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));"
                 + "  }"
-                + "},180);"
+                + "},220);"
                 + "return 'ok';"
                 + "})();";
 
-        for (AIPaneItem p : panes) {
-            if (p.enabled && p.webView != null) {
-                p.webView.evaluateJavascript(js, null);
-                sentCount++;
-            }
-        }
+        final AtomicInteger remaining = new AtomicInteger(targets.size());
+        final List<String> failedNames = Collections.synchronizedList(new ArrayList<>());
 
-        if (sentCount == 0) {
-            Toast.makeText(this, "Enable at least 1 AI chat", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        headerSpinner.setVisibility(View.VISIBLE);
+        headerSpinner.startAnimation();
+        new Handler(Looper.getMainLooper()).postDelayed(this::updateHeaderLoadingState, 2200);
 
-        // Brief loading pulse on the neural-network logo when broadcasting
-        if (!headerPulseAnim.isRunning()) {
-            headerPulseAnim.start();
-            new Handler(Looper.getMainLooper()).postDelayed(this::updateHeaderLoadingState, 1800);
+        for (final AIPaneItem p : targets) {
+            p.webView.evaluateJavascript(js, value -> {
+                if (value == null || !value.contains("ok")) {
+                    failedNames.add(p.name);
+                }
+                if (remaining.decrementAndGet() == 0) {
+                    int okCount = targets.size() - failedNames.size();
+                    String msg = failedNames.isEmpty()
+                            ? "Sent to " + okCount + " AIs"
+                            : "Sent to " + okCount + "/" + targets.size()
+                                    + " · Log in / open chat: " + TextUtils.join(", ", failedNames);
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                }
+            });
         }
 
         promptInput.setText("");
@@ -742,7 +1281,6 @@ public class MainActivity extends AppCompatActivity {
         if (imm != null) {
             imm.hideSoftInputFromWindow(promptInput.getWindowToken(), 0);
         }
-        Toast.makeText(this, "Sent to " + sentCount + " AIs", Toast.LENGTH_SHORT).show();
     }
 
     private AIPaneItem findPaneByIdOrUrl(DirectoryEntry entry) {
@@ -761,7 +1299,7 @@ public class MainActivity extends AppCompatActivity {
         dialogRoot.setPadding(dp(16), dp(14), dp(16), dp(12));
 
         EditText searchEt = new EditText(this);
-        searchEt.setHint("Search AIs (e.g., Groq, DeepSeek, Grok, Claude)...");
+        searchEt.setHint("Search AIs (Groq, DeepSeek, Grok, OpenRouter...)");
         searchEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         searchEt.setBackground(roundedBg(Color.WHITE, 14, Color.parseColor("#C4C7C5"), 1));
         searchEt.setPadding(dp(12), dp(10), dp(12), dp(10));
