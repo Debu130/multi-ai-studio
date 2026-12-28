@@ -1315,10 +1315,10 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Card Header (two-row compact layout so names & badges never truncate on 4 columns) */}
-                  <div className="flex flex-col gap-2 border-b border-[#F0F4F9] px-3.5 py-2.5 dark:border-[#282A2C]">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                  {/* Card Header (two-row layout: full AI name on row 1, model + status badge on row 2) */}
+                  <div className="flex flex-col gap-2 border-b border-[#F0F4F9] px-3 py-2.5 dark:border-[#282A2C]">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <input
                           type="checkbox"
                           checked={pane.enabled}
@@ -1329,24 +1329,15 @@ export default function App() {
                               )
                             )
                           }
-                          className="h-4 w-4 shrink-0 cursor-pointer rounded accent-[#0B57D0] dark:accent-[#A8C7FA]"
+                          className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-[#0B57D0] dark:accent-[#A8C7FA]"
                           title="Include this AI in parallel commands"
                         />
                         <span
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ backgroundColor: preset.accentColor }}
                         />
-                        <span className="font-display truncate text-sm font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        <span className="font-display truncate text-[13px] font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
                           {pane.name}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                            isDemo
-                              ? 'bg-[#FEF7E0] text-[#B06000] dark:bg-[#412D00] dark:text-[#FDE293]'
-                              : 'bg-[#E6F4EA] text-[#137333] dark:bg-[#0D3B1E] dark:text-[#81C995]'
-                          }`}
-                        >
-                          {isDemo ? 'Demo' : 'Live'}
                         </span>
                       </div>
 
@@ -1359,7 +1350,7 @@ export default function App() {
                               )
                             )
                           }
-                          className="flex h-7 w-7 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
+                          className="flex h-6 w-6 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
                           title="Clear this chat"
                         >
                           <Eraser className="h-3.5 w-3.5" />
@@ -1367,7 +1358,7 @@ export default function App() {
 
                         <button
                           onClick={() => handleRemovePane(pane.id)}
-                          className="flex h-7 w-7 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#FCE8E6] hover:text-[#B3261E] dark:text-[#C4C7C5] dark:hover:bg-[#601410] dark:hover:text-[#F2B8B5]"
+                          className="flex h-6 w-6 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#FCE8E6] hover:text-[#B3261E] dark:text-[#C4C7C5] dark:hover:bg-[#601410] dark:hover:text-[#F2B8B5]"
                           title="Remove AI chat"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -1375,24 +1366,35 @@ export default function App() {
                       </div>
                     </div>
 
-                    <select
-                      value={pane.model}
-                      onChange={(e) =>
-                        setPanes((prev) =>
-                          prev.map((p) =>
-                            p.id === pane.id ? { ...p, model: e.target.value } : p
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={pane.model}
+                        onChange={(e) =>
+                          setPanes((prev) =>
+                            prev.map((p) =>
+                              p.id === pane.id ? { ...p, model: e.target.value } : p
+                            )
                           )
-                        )
-                      }
-                      aria-label={`${pane.name} model`}
-                      className="w-full cursor-pointer rounded-full border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1 text-[11px] font-medium text-[#444746] outline-none focus:border-[#0B57D0] dark:border-[#3C4043] dark:bg-[#131314] dark:text-[#C4C7C5] dark:focus:border-[#A8C7FA]"
-                    >
-                      {modelOptions.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
+                        }
+                        aria-label={`${pane.name} model`}
+                        className="min-w-0 flex-1 cursor-pointer rounded-full border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1 text-[11px] font-medium text-[#444746] outline-none focus:border-[#0B57D0] dark:border-[#3C4043] dark:bg-[#131314] dark:text-[#C4C7C5] dark:focus:border-[#A8C7FA]"
+                      >
+                        {modelOptions.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          isDemo
+                            ? 'bg-[#FEF7E0] text-[#B06000] dark:bg-[#412D00] dark:text-[#FDE293]'
+                            : 'bg-[#E6F4EA] text-[#137333] dark:bg-[#0D3B1E] dark:text-[#81C995]'
+                        }`}
+                      >
+                        {isDemo ? 'Demo' : 'Live'}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Isolated Chat Feed */}
