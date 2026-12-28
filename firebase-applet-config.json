@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyB_NWw3SLbZk7EuG-3YQ5cEv-6tU8gXZmQ",
+  "appId": "1:317835028534:web:1be1010314fc8067c35097",
+  "authDomain": "agile-forge-t4flp.firebaseapp.com",
+  "messagingSenderId": "317835028534",
+  "projectId": "agile-forge-t4flp",
+  "projectNumber": "317835028534",
+  "storageBucket": "agile-forge-t4flp.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "multi-ai-db"
+}

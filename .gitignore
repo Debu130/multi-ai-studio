@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.env*
+*.log
+/multi-ai-studio.apk
+public/multi-ai-studio.apk
+
+# Android build caches
+android/app/build/
+android/build/
+android/.gradle/
+android/capacitor-cordova-android-plugins/build/
+
+# Home-directory environment files (not part of repo)
+.bash*
+.profile
+.android/
+.gradle/
+.config/
+.gemini/
+.npm/
+.cache/
+.local/
+upload/

@@ -1,0 +1,65 @@
+{
+  "entities": {
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A saved multi-AI parallel comparison session owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the session owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title derived from the first user prompt.",
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Creation timestamp in milliseconds since epoch."
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update timestamp in milliseconds since epoch."
+        },
+        "panes": {
+          "type": "array",
+          "description": "Snapshot of parallel AI chat panes and their isolated message histories (no API keys).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 64 },
+              "name": { "type": "string", "maxLength": 64 },
+              "provider": { "type": "string", "maxLength": 32 },
+              "model": { "type": "string", "maxLength": 100 },
+              "messages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string", "maxLength": 64 },
+                    "role": { "type": "string", "maxLength": 16 },
+                    "content": { "type": "string", "maxLength": 50000 },
+                    "timestamp": { "type": "number" },
+                    "latencyMs": { "type": "number" },
+                    "isDemo": { "type": "boolean" }
+                  },
+                  "required": ["id", "role", "content", "timestamp"]
+                }
+              }
+            },
+            "required": ["id", "name", "provider", "model", "messages"]
+          }
+        }
+      },
+      "required": ["ownerId", "title", "createdAt", "updatedAt", "panes"]
+    }
+  },
+  "firestore": {
+    "/sessions/{sessionId}": {
+      "schema": "ChatSession",
+      "description": "User-owned multi-AI parallel chat sessions."
+    }
+  }
+}
