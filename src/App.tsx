@@ -597,34 +597,74 @@ export default function App() {
   const runSinglePane = async (pane: AIPane, historyForApi: ChatMessage[]) => {
     const apiKey = getKeyForPane(pane);
     const shouldDemo = demoMode || !hasLiveAccess(pane);
+    const controller = new AbortController();
+    abortControllersRef.current[pane.id] = controller;
 
     if (shouldDemo) {
-      const delay = 450 + Math.floor(Math.random() * 650);
-      await new Promise((r) => setTimeout(r, delay));
-      const lastUserMsg = historyForApi[historyForApi.length - 1]?.content || '';
-      const turnCount = historyForApi.filter((m) => m.role === 'user').length;
-      const replyText = generateDemoReply(pane, lastUserMsg, turnCount);
-      const replyMsg: ChatMessage = {
-        id: uid('msg'),
-        role: 'assistant',
-        content: replyText,
-        timestamp: Date.now(),
-        latencyMs: delay,
-        isDemo: true,
-      };
-      setPanes((prev) =>
-        prev.map((p) =>
-          p.id === pane.id
-            ? { ...p, loading: false, messages: [...p.messages, replyMsg] }
-            : p
-        )
-      );
+      try {
+        const delay = 450 + Math.floor(Math.random() * 650);
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, delay);
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              const err = new Error('Request cancelled.');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true }
+          );
+        });
+        const safeHistory = Array.isArray(historyForApi) ? historyForApi : [];
+        const lastUserMsg = safeHistory[safeHistory.length - 1]?.content || '';
+        const turnCount = safeHistory.filter((m) => m.role === 'user').length || 1;
+        const replyText = generateDemoReply(pane, lastUserMsg, turnCount);
+        const replyMsg: ChatMessage = {
+          id: uid('msg'),
+          role: 'assistant',
+          content: replyText,
+          timestamp: Date.now(),
+          latencyMs: delay,
+          isDemo: true,
+        };
+        setPanes((prev) =>
+          prev.map((p) =>
+            p.id === pane.id
+              ? { ...p, loading: false, messages: [...p.messages, replyMsg] }
+              : p
+          )
+        );
+      } catch (err) {
+        const isAborted = err instanceof Error && err.name === 'AbortError';
+        if (!isAborted) {
+          setPanes((prev) =>
+            prev.map((p) =>
+              p.id === pane.id
+                ? {
+                    ...p,
+                    loading: false,
+                    messages: [
+                      ...p.messages,
+                      {
+                        id: uid('msg'),
+                        role: 'assistant',
+                        content: '',
+                        timestamp: Date.now(),
+                        error: err instanceof Error ? err.message : 'Demo generation failed',
+                      },
+                    ],
+                  }
+                : p
+            )
+          );
+        }
+      } finally {
+        delete abortControllersRef.current[pane.id];
+      }
       scrollPaneToBottom(pane.id);
       return;
     }
-
-    const controller = new AbortController();
-    abortControllersRef.current[pane.id] = controller;
 
     try {
       const data = await sendAICommand({
@@ -744,18 +784,26 @@ export default function App() {
 
     setPromptInput('');
 
+    const targetPanes = panes.filter((p) => p.enabled);
+    const userMsgMap: Record<string, ChatMessage> = {};
     const nextHistories: Record<string, ChatMessage[]> = {};
+
+    for (const p of targetPanes) {
+      const userMsg: ChatMessage = {
+        id: uid('usr'),
+        role: 'user',
+        content: trimmed,
+        timestamp: Date.now(),
+      };
+      const cleanPrior = p.messages.filter((m) => !m.error && m.content.trim().length > 0);
+      userMsgMap[p.id] = userMsg;
+      nextHistories[p.id] = [...cleanPrior, userMsg];
+    }
+
     setPanes((prev) =>
       prev.map((p) => {
-        if (!p.enabled) return p;
-        const userMsg: ChatMessage = {
-          id: uid('usr'),
-          role: 'user',
-          content: trimmed,
-          timestamp: Date.now(),
-        };
-        const cleanPrior = p.messages.filter((m) => !m.error && m.content.trim().length > 0);
-        nextHistories[p.id] = [...cleanPrior, userMsg];
+        const userMsg = userMsgMap[p.id];
+        if (!userMsg) return p;
         return {
           ...p,
           loading: true,
@@ -764,10 +812,10 @@ export default function App() {
       })
     );
 
-    activePanes.forEach((p) => scrollPaneToBottom(p.id));
+    targetPanes.forEach((p) => scrollPaneToBottom(p.id));
 
     await Promise.allSettled(
-      activePanes.map((pane) => runSinglePane(pane, nextHistories[pane.id]))
+      targetPanes.map((pane) => runSinglePane(pane, nextHistories[pane.id]))
     );
   };
 
@@ -1267,81 +1315,84 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* Card Header */}
-                  <div className="flex items-center justify-between gap-2 border-b border-[#F0F4F9] px-4 py-2.5 dark:border-[#282A2C]">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={pane.enabled}
-                        onChange={(e) =>
-                          setPanes((prev) =>
-                            prev.map((p) =>
-                              p.id === pane.id ? { ...p, enabled: e.target.checked } : p
+                  {/* Card Header (two-row compact layout so names & badges never truncate on 4 columns) */}
+                  <div className="flex flex-col gap-2 border-b border-[#F0F4F9] px-3.5 py-2.5 dark:border-[#282A2C]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={pane.enabled}
+                          onChange={(e) =>
+                            setPanes((prev) =>
+                              prev.map((p) =>
+                                p.id === pane.id ? { ...p, enabled: e.target.checked } : p
+                              )
                             )
-                          )
-                        }
-                        className="h-4 w-4 cursor-pointer rounded accent-[#0B57D0] dark:accent-[#A8C7FA]"
-                        title="Include this AI in parallel commands"
-                      />
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: preset.accentColor }}
-                      />
-                      <span className="font-display truncate text-sm font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
-                        {pane.name}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                          isDemo
-                            ? 'bg-[#FEF7E0] text-[#B06000] dark:bg-[#412D00] dark:text-[#FDE293]'
-                            : 'bg-[#E6F4EA] text-[#137333] dark:bg-[#0D3B1E] dark:text-[#81C995]'
-                        }`}
-                      >
-                        {isDemo ? 'Demo' : 'Live'}
-                      </span>
+                          }
+                          className="h-4 w-4 shrink-0 cursor-pointer rounded accent-[#0B57D0] dark:accent-[#A8C7FA]"
+                          title="Include this AI in parallel commands"
+                        />
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: preset.accentColor }}
+                        />
+                        <span className="font-display truncate text-sm font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
+                          {pane.name}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            isDemo
+                              ? 'bg-[#FEF7E0] text-[#B06000] dark:bg-[#412D00] dark:text-[#FDE293]'
+                              : 'bg-[#E6F4EA] text-[#137333] dark:bg-[#0D3B1E] dark:text-[#81C995]'
+                          }`}
+                        >
+                          {isDemo ? 'Demo' : 'Live'}
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          onClick={() =>
+                            setPanes((prev) =>
+                              prev.map((p) =>
+                                p.id === pane.id ? { ...p, messages: [] } : p
+                              )
+                            )
+                          }
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
+                          title="Clear this chat"
+                        >
+                          <Eraser className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          onClick={() => handleRemovePane(pane.id)}
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#FCE8E6] hover:text-[#B3261E] dark:text-[#C4C7C5] dark:hover:bg-[#601410] dark:hover:text-[#F2B8B5]"
+                          title="Remove AI chat"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      <select
-                        value={pane.model}
-                        onChange={(e) =>
-                          setPanes((prev) =>
-                            prev.map((p) =>
-                              p.id === pane.id ? { ...p, model: e.target.value } : p
-                            )
+                    <select
+                      value={pane.model}
+                      onChange={(e) =>
+                        setPanes((prev) =>
+                          prev.map((p) =>
+                            p.id === pane.id ? { ...p, model: e.target.value } : p
                           )
-                        }
-                        className="max-w-[136px] cursor-pointer rounded-full border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1 text-[11px] font-medium text-[#444746] outline-none focus:border-[#0B57D0] dark:border-[#3C4043] dark:bg-[#131314] dark:text-[#C4C7C5] dark:focus:border-[#A8C7FA]"
-                      >
-                        {modelOptions.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-
-                      <button
-                        onClick={() =>
-                          setPanes((prev) =>
-                            prev.map((p) =>
-                              p.id === pane.id ? { ...p, messages: [] } : p
-                            )
-                          )
-                        }
-                        className="flex h-7 w-7 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
-                        title="Clear this chat"
-                      >
-                        <Eraser className="h-3.5 w-3.5" />
-                      </button>
-
-                      <button
-                        onClick={() => handleRemovePane(pane.id)}
-                        className="flex h-7 w-7 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#FCE8E6] hover:text-[#B3261E] dark:text-[#C4C7C5] dark:hover:bg-[#601410] dark:hover:text-[#F2B8B5]"
-                        title="Remove AI chat"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                        )
+                      }
+                      aria-label={`${pane.name} model`}
+                      className="w-full cursor-pointer rounded-full border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1 text-[11px] font-medium text-[#444746] outline-none focus:border-[#0B57D0] dark:border-[#3C4043] dark:bg-[#131314] dark:text-[#C4C7C5] dark:focus:border-[#A8C7FA]"
+                    >
+                      {modelOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   {/* Isolated Chat Feed */}
