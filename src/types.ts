@@ -69,3 +69,44 @@ export interface ProviderPreset {
   keyUrl?: string;
   webUrl?: string;
 }
+
+export interface LocalAuthUser {
+  id: string;
+  email: string;
+  name: string;
+  provider: 'local' | 'google';
+  createdAt?: number;
+}
+
+export type ChatGPTConnectionStatus =
+  | 'not_connected'
+  | 'connecting'
+  | 'authorization_required'
+  | 'connected'
+  | 'expired'
+  | 'connection_failed'
+  | 'disconnected';
+
+export interface ChatGPTConnectionInfo {
+  status: ChatGPTConnectionStatus;
+  hasPlanUsage: boolean;
+  mode: 'oss_dynamic' | 'commercial_oauth';
+  canStartOfficialOAuth: boolean;
+  configurationIssue: string | null;
+  redirectUri: string;
+  approvalRequired: boolean;
+  requiresAppAccount?: boolean;
+  email: string | null;
+  name: string | null;
+  clientIdIssued?: boolean;
+  expiresAt: number | null;
+  scopes: string[];
+  lastError: string | null;
+  updatedAt?: number | null;
+}
+
+export interface ChatGPTModelOption {
+  slug: string;
+  displayName: string;
+}
+

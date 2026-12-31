@@ -1,6 +1,26 @@
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isSafeExternalHttpsUrl } from './server/security.js';
+import {
+  clearSessionCookie,
+  deleteUserChatSession,
+  getAuthUserFromRequest,
+  listUserChatSessions,
+  loginLocalUser,
+  registerLocalUser,
+  revokeAuthSession,
+  setSessionCookie,
+  upsertUserChatSession,
+} from './server/authStore.js';
+import {
+  disconnectChatGPTAccount,
+  fetchChatGPTAccountModels,
+  getPublicConnectionStatus,
+  handleChatGPTOAuthCallback,
+  startChatGPTOAuthFlow,
+  streamChatGPTResponse,
+} from './server/chatgptOAuth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,12 +30,16 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '2mb' }));
 
-// Security headers
+// Security headers (including CSP compatible with Vite app, Google Fonts, and Firebase Auth)
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://auth.openai.com https://api.openai.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self';"
+  );
   next();
 });
 
@@ -42,6 +66,16 @@ function checkRateLimit(req, res, next) {
   next();
 }
 
+function requireAuth(req, res, next) {
+  const authInfo = getAuthUserFromRequest(req);
+  if (!authInfo) {
+    return res.status(401).json({ error: 'Please sign in to your Multi-AI account first.' });
+  }
+  req.authUser = authInfo.user;
+  req.authSessionId = authInfo.sessionId;
+  next();
+}
+
 const ENV_KEY_MAP = {
   openai: 'OPENAI_API_KEY',
   gemini: 'GEMINI_API_KEY',
@@ -62,31 +96,6 @@ const OPENAI_COMPAT_BASE_URLS = {
   mistral: 'https://api.mistral.ai/v1',
   openrouter: 'https://openrouter.ai/api/v1',
 };
-
-function isSafeExternalHttpsUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '0.0.0.0' ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function normalizeChatCompletionsUrl(rawBase) {
   const trimmed = rawBase.trim().replace(/\/+$/, '');
@@ -542,10 +551,174 @@ app.post('/api/chat', checkRateLimit, async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Local Account Auth (Email + Password, scrypt + HttpOnly signed sessions)
+// ---------------------------------------------------------------------------
+app.get('/api/auth/me', (req, res) => {
+  const authInfo = getAuthUserFromRequest(req);
+  if (!authInfo) return res.json({ user: null });
+  return res.json({ user: authInfo.user });
+});
+
+app.post('/api/auth/register', checkRateLimit, (req, res) => {
+  const result = registerLocalUser(req.body || {});
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
+  setSessionCookie(req, res, result.sessionId);
+  return res.status(201).json({ user: result.user });
+});
+
+app.post('/api/auth/login', checkRateLimit, (req, res) => {
+  const result = loginLocalUser(req.body || {});
+  if (result.error) return res.status(result.status || 401).json({ error: result.error });
+  setSessionCookie(req, res, result.sessionId);
+  return res.json({ user: result.user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const authInfo = getAuthUserFromRequest(req);
+  if (authInfo?.sessionId) {
+    revokeAuthSession(authInfo.sessionId);
+  }
+  clearSessionCookie(req, res);
+  return res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Per-User Isolated Chat Sessions (encrypted at rest)
+// ---------------------------------------------------------------------------
+app.get('/api/sessions', requireAuth, (req, res) => {
+  const sessions = listUserChatSessions(req.authUser.id);
+  return res.json({ sessions });
+});
+
+app.post('/api/sessions', requireAuth, checkRateLimit, (req, res) => {
+  const result = upsertUserChatSession(req.authUser.id, req.body || {});
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
+  return res.json({ session: result.session });
+});
+
+app.delete('/api/sessions/:id', requireAuth, (req, res) => {
+  const result = deleteUserChatSession(req.authUser.id, req.params.id);
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
+  return res.json({ deleted: true });
+});
+
+// ---------------------------------------------------------------------------
+// Official OpenAI "Sign in with ChatGPT" (OAuth 2.0 + PKCE + JWKS + Responses API)
+// ---------------------------------------------------------------------------
+app.get('/api/oauth/chatgpt/status', (req, res) => {
+  const authInfo = getAuthUserFromRequest(req);
+  if (!authInfo) {
+    const publicInfo = getPublicConnectionStatus('__anonymous__', req);
+    return res.json({
+      ...publicInfo,
+      status: 'not_connected',
+      hasPlanUsage: false,
+      email: null,
+      name: null,
+      requiresAppAccount: true,
+    });
+  }
+  return res.json({
+    ...getPublicConnectionStatus(authInfo.user.id, req),
+    requiresAppAccount: false,
+  });
+});
+
+app.post('/api/oauth/chatgpt/start', requireAuth, checkRateLimit, async (req, res) => {
+  try {
+    const result = await startChatGPTOAuthFlow(req.authUser.id, req);
+    if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to start ChatGPT authorization.',
+    });
+  }
+});
+
+app.get('/api/oauth/chatgpt/callback', async (req, res) => {
+  const authInfo = getAuthUserFromRequest(req);
+  const result = await handleChatGPTOAuthCallback({
+    query: req.query,
+    currentUserId: authInfo?.user?.id || null,
+    req,
+  });
+  const redirect = new URL('/', `${req.protocol}://${req.get('host')}`);
+  redirect.searchParams.set('chatgpt_oauth', result.status);
+  if (result.message) {
+    redirect.searchParams.set('chatgpt_msg', String(result.message).slice(0, 180));
+  }
+  return res.redirect(302, `${redirect.pathname}${redirect.search}`);
+});
+
+app.post('/api/oauth/chatgpt/disconnect', requireAuth, (req, res) => {
+  const result = disconnectChatGPTAccount(req.authUser.id);
+  return res.json(result);
+});
+
+app.get('/api/chatgpt/models', requireAuth, checkRateLimit, async (req, res) => {
+  const result = await fetchChatGPTAccountModels(req.authUser.id, req);
+  if (result.error) {
+    return res.status(result.status || 401).json({
+      error: result.error,
+      connectionStatus: result.connectionStatus,
+    });
+  }
+  return res.json({ models: result.models });
+});
+
+app.post('/api/chatgpt/chat', requireAuth, checkRateLimit, async (req, res) => {
+  const { model, messages: rawMessages, systemPrompt } = req.body || {};
+  const messages = sanitizeAndNormalizeMessages(rawMessages);
+  if (messages.length === 0) {
+    return res.status(400).json({ error: 'At least one user message is required.' });
+  }
+  return streamChatGPTResponse({
+    userId: req.authUser.id,
+    model: typeof model === 'string' && model.trim() ? model.trim() : 'gpt-6.2-sol',
+    messages,
+    systemPrompt: typeof systemPrompt === 'string' ? systemPrompt : '',
+    req,
+    res,
+  });
+});
+
+// Proper JSON 404 for unknown API endpoints (prevents HTML SPA fallback)
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
 const distDir = path.join(__dirname, 'dist');
-app.use(express.static(distDir, { maxAge: '1d' }));
+
+// Long-term immutable cache ONLY for Vite content-hashed assets
+app.use(
+  '/assets',
+  express.static(path.join(distDir, 'assets'), {
+    maxAge: '365d',
+    immutable: true,
+  })
+);
+
+// Short cache for other public static files, never cache index.html
+app.use(
+  express.static(distDir, {
+    index: false,
+    maxAge: '1h',
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('index.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      }
+    },
+  })
+);
 
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   res.sendFile(path.join(distDir, 'index.html'));
 });
 

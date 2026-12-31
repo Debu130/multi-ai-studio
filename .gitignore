@@ -2,6 +2,8 @@
 node_modules/
 dist/
 .env*
+!.env.example
+.multi-ai-data/
 *.log
 /multi-ai-studio.apk
 public/multi-ai-studio.apk

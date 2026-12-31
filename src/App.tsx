@@ -14,6 +14,7 @@ import {
   History,
   KeyRound,
   LayoutGrid,
+  Link2,
   Loader2,
   LogIn,
   LogOut,
@@ -23,6 +24,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Sun,
@@ -63,9 +65,26 @@ import {
   sendAICommand,
 } from './aiClient';
 import {
+  beginChatGPTOAuth,
+  deleteServerSession,
+  disconnectChatGPT,
+  fetchChatGPTModels,
+  fetchChatGPTStatus,
+  fetchCurrentAccount,
+  fetchServerSessions,
+  logoutAccount,
+  saveServerSession,
+  streamChatGPTChat,
+} from './authClient';
+import { AuthModal } from './components/AuthModal';
+import { ChatGPTConnectModal } from './components/ChatGPTConnectPanel';
+import {
   AIPane,
+  ChatGPTConnectionInfo,
+  ChatGPTModelOption,
   ChatMessage,
   ChatSession,
+  LocalAuthUser,
   ProviderPreset,
   ProviderType,
 } from './types';
@@ -329,17 +348,9 @@ function LaunchSplash({ visible }: { visible: boolean }) {
         <span className="animate-neural-ripple absolute h-32 w-32 rounded-full border border-[#38BDF8]/40" />
         <span className="animate-neural-ripple-delay absolute h-32 w-32 rounded-full border border-[#1A73E8]/35" />
 
-        {/* Dual orbital gradient rings */}
+        {/* Dual orbital rings (GPU-only border, no mask-image) */}
         <span className="animate-neural-spin-slow absolute h-36 w-36 rounded-full border border-dashed border-[#7DD3FC]/30" />
-        <span
-          className="animate-neural-spin absolute h-32 w-32 rounded-full"
-          style={{
-            background:
-              'conic-gradient(from 0deg, transparent 0deg, transparent 220deg, rgba(56,189,248,0.85) 310deg, rgba(26,115,232,0.95) 360deg)',
-            WebkitMask: 'radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px))',
-            mask: 'radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px))',
-          }}
-        />
+        <span className="animate-neural-spin absolute h-32 w-32 rounded-full border-2 border-transparent border-r-[#1A73E8]/90 border-t-[#38BDF8]" />
 
         {/* Core neural-network emblem */}
         <img
@@ -407,6 +418,27 @@ export default function App() {
   const [newPaneBaseUrl, setNewPaneBaseUrl] = useState('');
 
   const [user, setUser] = useState<User | null>(null);
+  const [localUser, setLocalUser] = useState<LocalAuthUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+  const [showChatGPTModal, setShowChatGPTModal] = useState(false);
+  const [chatgptBusy, setChatgptBusy] = useState(false);
+  const [loadingChatgptModels, setLoadingChatgptModels] = useState(false);
+  const [chatgptModels, setChatgptModels] = useState<ChatGPTModelOption[]>([]);
+  const [chatgptConn, setChatgptConn] = useState<ChatGPTConnectionInfo>({
+    status: 'not_connected',
+    hasPlanUsage: false,
+    mode: 'oss_dynamic',
+    canStartOfficialOAuth: false,
+    configurationIssue: null,
+    redirectUri: '',
+    approvalRequired: false,
+    email: null,
+    name: null,
+    expiresAt: null,
+    scopes: [],
+    lastError: null,
+  });
   const [authLoading, setAuthLoading] = useState(true);
   const [authFallbackUrl, setAuthFallbackUrl] = useState<string | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -414,18 +446,78 @@ export default function App() {
   const [savingSession, setSavingSession] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [homeSearch, setHomeSearch] = useState('');
 
   const paneEndRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const abortControllersRef = useRef<Record<string, AbortController>>({});
 
   useEffect(() => {
-    const t = setTimeout(() => setShowSplash(false), 950);
+    const t = setTimeout(() => setShowSplash(false), 750);
     return () => clearTimeout(t);
   }, []);
 
   useEffect(() => {
     fetchServerProviders().then(setServerProviders);
   }, []);
+
+  // Load local backend account + official ChatGPT OAuth status & handle callback params
+  useEffect(() => {
+    if (isNative) return;
+    let mounted = true;
+    const init = async () => {
+      const [acct, status] = await Promise.all([
+        fetchCurrentAccount(),
+        fetchChatGPTStatus(),
+      ]);
+      if (!mounted) return;
+      setLocalUser(acct);
+      setChatgptConn(status);
+      if (acct) {
+        fetchServerSessions().then((list) => {
+          if (mounted) setSessions(list);
+        }).catch(() => {});
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const oauthResult = params.get('chatgpt_oauth');
+      const oauthMsg = params.get('chatgpt_msg');
+      if (oauthResult) {
+        if (oauthResult === 'connected') {
+          setToast(oauthMsg || 'ChatGPT account connected!');
+        } else if (oauthResult === 'authorization_required') {
+          setToast(oauthMsg || 'ChatGPT plan usage approval required.');
+        } else {
+          setToast(oauthMsg || 'ChatGPT connection failed.');
+        }
+        setShowChatGPTModal(true);
+        params.delete('chatgpt_oauth');
+        params.delete('chatgpt_msg');
+        const nextQuery = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`
+        );
+      }
+    };
+    void init();
+    return () => {
+      mounted = false;
+    };
+  }, [isNative]);
+
+  // Escape key closes inline API Keys and AI Directory modals
+  useEffect(() => {
+    if (!showKeysModal && !showAddPaneModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowKeysModal(false);
+        setShowAddPaneModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showKeysModal, showAddPaneModal]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -519,19 +611,121 @@ export default function App() {
     return 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4';
   }, [columnsMode, panes.length]);
 
+  const isChatGPTConnected =
+    !isNative && chatgptConn.status === 'connected' && chatgptConn.hasPlanUsage;
+
   const getKeyForPane = (pane: AIPane): string => {
     return (apiKeys[pane.id] || apiKeys[pane.provider] || '').trim();
   };
 
   const hasLiveAccess = (pane: AIPane): boolean => {
+    if (pane.provider === 'openai' && isChatGPTConnected) return true;
     return Boolean(getKeyForPane(pane) || serverProviders[pane.provider]);
   };
 
   const getModelsForPane = (pane: AIPane): string[] => {
     const preset = PROVIDER_PRESETS[pane.provider];
     const discovered = liveModels[pane.provider] || [];
-    const merged = Array.from(new Set([...discovered, ...preset.models, pane.model]));
+    const oauthModels =
+      pane.provider === 'openai' && isChatGPTConnected
+        ? chatgptModels.map((m) => m.slug)
+        : [];
+    const merged = Array.from(
+      new Set([...oauthModels, ...discovered, ...preset.models, pane.model])
+    );
     return merged.filter(Boolean);
+  };
+
+  const refreshChatGPTState = async () => {
+    if (isNative) return;
+    const status = await fetchChatGPTStatus();
+    setChatgptConn(status);
+  };
+
+  const handleLoadChatGPTModels = async () => {
+    setLoadingChatgptModels(true);
+    try {
+      const list = await fetchChatGPTModels();
+      setChatgptModels(list);
+      if (list.length > 0) {
+        setToast(`Loaded ${list.length} ChatGPT account model(s)`);
+      } else {
+        setToast('No displayable models returned for this account.');
+      }
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to load ChatGPT models.');
+    } finally {
+      setLoadingChatgptModels(false);
+    }
+  };
+
+  const handleConnectChatGPT = async () => {
+    if (!localUser) {
+      setShowChatGPTModal(false);
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      setToast('Sign in to your Multi-AI account first to link ChatGPT.');
+      return;
+    }
+    setChatgptBusy(true);
+    try {
+      const res = await beginChatGPTOAuth();
+      setChatgptConn((prev) => ({ ...prev, status: 'connecting', lastError: null }));
+      window.location.href = res.authorizationUrl;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not start ChatGPT OAuth.';
+      setChatgptConn((prev) => ({
+        ...prev,
+        status: 'connection_failed',
+        lastError: msg,
+      }));
+      setToast(msg);
+      setChatgptBusy(false);
+    }
+  };
+
+  const handleDisconnectChatGPT = async () => {
+    setChatgptBusy(true);
+    try {
+      await disconnectChatGPT();
+      setChatgptModels([]);
+      const status = await fetchChatGPTStatus();
+      setChatgptConn(status);
+      setToast('ChatGPT account disconnected.');
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to disconnect ChatGPT.');
+    } finally {
+      setChatgptBusy(false);
+    }
+  };
+
+  const handleSelectChatGPTModel = (slug: string) => {
+    setPanes((prev) =>
+      prev.map((p) => (p.provider === 'openai' ? { ...p, model: slug } : p))
+    );
+  };
+
+  const handleUseChatGPTAsActiveBrain = () => {
+    setPanes((prev) => {
+      const hasOpenAI = prev.some((p) => p.provider === 'openai');
+      if (hasOpenAI) {
+        return prev.map((p) => (p.provider === 'openai' ? { ...p, enabled: true } : p));
+      }
+      return [
+        {
+          id: uid('pane-openai'),
+          name: 'ChatGPT',
+          provider: 'openai',
+          model: chatgptModels[0]?.slug || PROVIDER_PRESETS.openai.defaultModel,
+          enabled: true,
+          loading: false,
+          messages: [],
+        },
+        ...prev,
+      ];
+    });
+    setDemoMode(false);
+    setToast('ChatGPT is now active with your connected account.');
   };
 
   const handleRefreshModels = async (provider: ProviderType, baseUrl?: string) => {
@@ -588,15 +782,43 @@ export default function App() {
     }
   };
 
+  const handleLocalAuthSuccess = async (acct: LocalAuthUser) => {
+    setLocalUser(acct);
+    setToast(`Welcome, ${acct.name}!`);
+    const [status, savedList] = await Promise.all([
+      fetchChatGPTStatus(),
+      fetchServerSessions().catch(() => [] as ChatSession[]),
+    ]);
+    setChatgptConn(status);
+    setSessions(savedList);
+  };
+
   const handleSignOut = async () => {
-    await signOut(auth);
+    if (localUser) {
+      await logoutAccount();
+      setLocalUser(null);
+      setChatgptModels([]);
+      setChatgptConn((prev) => ({
+        ...prev,
+        status: 'not_connected',
+        hasPlanUsage: false,
+        email: null,
+        name: null,
+        requiresAppAccount: true,
+      }));
+      setSessions([]);
+    }
+    if (user) {
+      await signOut(auth).catch(() => {});
+    }
     setActiveSessionId(null);
     setToast('Signed out');
   };
 
   const runSinglePane = async (pane: AIPane, historyForApi: ChatMessage[]) => {
     const apiKey = getKeyForPane(pane);
-    const shouldDemo = demoMode || !hasLiveAccess(pane);
+    const useChatGPTOAuth = pane.provider === 'openai' && isChatGPTConnected && !demoMode;
+    const shouldDemo = demoMode || (!useChatGPTOAuth && !hasLiveAccess(pane));
     const controller = new AbortController();
     abortControllersRef.current[pane.id] = controller;
 
@@ -659,6 +881,116 @@ export default function App() {
             )
           );
         }
+      } finally {
+        delete abortControllersRef.current[pane.id];
+      }
+      scrollPaneToBottom(pane.id);
+      return;
+    }
+
+    // Official ChatGPT Plan OAuth streaming route (POST /api/chatgpt/chat -> Responses API)
+    if (useChatGPTOAuth) {
+      const streamMsgId = uid('msg');
+      let inserted = false;
+      try {
+        const data = await streamChatGPTChat({
+          model: pane.model,
+          systemPrompt: systemPrompt.trim() || undefined,
+          signal: controller.signal,
+          messages: historyForApi.map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          onDelta: (accumulated) => {
+            setPanes((prev) =>
+              prev.map((p) => {
+                if (p.id !== pane.id) return p;
+                if (!inserted) {
+                  inserted = true;
+                  return {
+                    ...p,
+                    messages: [
+                      ...p.messages,
+                      {
+                        id: streamMsgId,
+                        role: 'assistant',
+                        content: accumulated,
+                        timestamp: Date.now(),
+                        isDemo: false,
+                      },
+                    ],
+                  };
+                }
+                return {
+                  ...p,
+                  messages: p.messages.map((m) =>
+                    m.id === streamMsgId ? { ...m, content: accumulated } : m
+                  ),
+                };
+              })
+            );
+          },
+        });
+
+        setPanes((prev) =>
+          prev.map((p) => {
+            if (p.id !== pane.id) return p;
+            if (!inserted) {
+              return {
+                ...p,
+                loading: false,
+                messages: [
+                  ...p.messages,
+                  {
+                    id: streamMsgId,
+                    role: 'assistant',
+                    content: data.reply,
+                    timestamp: Date.now(),
+                    latencyMs: data.latencyMs,
+                    isDemo: false,
+                  },
+                ],
+              };
+            }
+            return {
+              ...p,
+              loading: false,
+              messages: p.messages.map((m) =>
+                m.id === streamMsgId
+                  ? { ...m, content: data.reply, latencyMs: data.latencyMs }
+                  : m
+              ),
+            };
+          })
+        );
+      } catch (err) {
+        const isAborted = err instanceof Error && err.name === 'AbortError';
+        const message = isAborted
+          ? 'Request cancelled.'
+          : err instanceof Error
+          ? err.message
+          : 'ChatGPT request failed';
+        setPanes((prev) =>
+          prev.map((p) =>
+            p.id === pane.id
+              ? {
+                  ...p,
+                  loading: false,
+                  messages: [
+                    ...p.messages,
+                    {
+                      id: uid('msg'),
+                      role: 'assistant',
+                      content: '',
+                      timestamp: Date.now(),
+                      error: message,
+                    },
+                  ],
+                }
+              : p
+          )
+        );
+        void refreshChatGPTState();
       } finally {
         delete abortControllersRef.current[pane.id];
       }
@@ -881,10 +1213,32 @@ export default function App() {
       return;
     }
 
-    let currentUser = auth.currentUser;
+    // Local backend account: isolated encrypted server storage
+    if (localUser) {
+      setSavingSession(true);
+      try {
+        const saved = await saveServerSession({
+          id: activeSessionId,
+          title,
+          panes: paneSnapshots,
+        });
+        setActiveSessionId(saved.id);
+        setSessions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+        setToast(activeSessionId ? 'Session updated' : 'Session saved');
+      } catch (err) {
+        setToast(err instanceof Error ? err.message : 'Failed to save session.');
+      } finally {
+        setSavingSession(false);
+      }
+      return;
+    }
+
+    const currentUser = auth.currentUser;
     if (!currentUser) {
-      currentUser = await handleSignIn();
-      if (!currentUser) return;
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      setToast('Sign in or create an account to save your chats.');
+      return;
     }
 
     setSavingSession(true);
@@ -895,7 +1249,7 @@ export default function App() {
           title,
           updatedAt: now,
           panes: paneSnapshots,
-        }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `sessions/${activeSessionId}`));
+        });
         setToast('Session updated');
       } else {
         const ref = await addDoc(collection(db, 'sessions'), {
@@ -904,9 +1258,15 @@ export default function App() {
           createdAt: now,
           updatedAt: now,
           panes: paneSnapshots,
-        }).catch((err) => handleFirestoreError(err, OperationType.CREATE, 'sessions'));
+        });
         if (ref) setActiveSessionId(ref.id);
         setToast('Session saved');
+      }
+    } catch (err) {
+      try {
+        handleFirestoreError(err, activeSessionId ? OperationType.UPDATE : OperationType.CREATE, 'sessions');
+      } catch {
+        setToast('Could not save session to cloud storage.');
       }
     } finally {
       setSavingSession(false);
@@ -1009,7 +1369,21 @@ export default function App() {
   };
 
   const handleCopy = async (id: string, text: string) => {
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 1500);
   };
@@ -1034,9 +1408,18 @@ export default function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-[#F0F4F9] text-[#1F1F1F] transition-colors dark:bg-[#131314] dark:text-[#E3E3E3]">
       <LaunchSplash visible={showSplash} />
 
-      {/* Material 3 Navigation Drawer */}
+      {/* Mobile Overlay Backdrop */}
       {sidebarOpen && (
-        <aside className="flex w-[268px] shrink-0 flex-col bg-[#F0F4F9] px-3 py-3 dark:bg-[#1E1F20]">
+        <div
+          className="fixed inset-0 z-30 bg-black/40 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Material 3 Navigation Drawer (Overlay on mobile, static rail on lg+) */}
+      {sidebarOpen && (
+        <aside className="fixed inset-y-0 left-0 z-40 flex w-[276px] max-w-[85vw] shrink-0 flex-col bg-[#F0F4F9] px-3 py-3 shadow-2xl dark:bg-[#1E1F20] lg:static lg:z-auto lg:w-[268px] lg:shadow-none">
           {/* Drawer Header */}
           <div className="mb-4 flex items-center justify-between px-2 pt-0.5">
             <div className="flex items-center gap-2.5">
@@ -1046,9 +1429,11 @@ export default function App() {
               </span>
             </div>
             <button
+              type="button"
               onClick={() => setSidebarOpen(false)}
               className="flex h-9 w-9 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08] lg:hidden"
               title="Close navigation"
+              aria-label="Close navigation"
             >
               <X className="h-5 w-5" />
             </button>
@@ -1056,12 +1441,53 @@ export default function App() {
 
           {/* Material 3 Extended FAB: New Chat */}
           <button
+            type="button"
             onClick={handleNewSession}
-            className="mb-5 inline-flex h-12 w-fit items-center gap-3 rounded-2xl bg-[#D3E3FD] px-5 text-sm font-medium text-[#041E49] shadow-sm transition hover:bg-[#C2D7FA] hover:shadow dark:bg-[#004A77] dark:text-[#C2E7FF] dark:hover:bg-[#005B91]"
+            className="mb-4 inline-flex h-11 w-fit items-center gap-2.5 rounded-2xl bg-[#D3E3FD] px-5 text-sm font-medium text-[#041E49] shadow-sm transition hover:bg-[#C2D7FA] hover:shadow dark:bg-[#004A77] dark:text-[#C2E7FF] dark:hover:bg-[#005B91]"
           >
-            <Plus className="h-5 w-5" />
+            <Plus className="h-4 w-4" />
             New parallel chat
           </button>
+
+          {/* ChatGPT Brain Connection Quick Card */}
+          {!isNative && (
+            <button
+              type="button"
+              data-oai-siwc-button
+              onClick={() => {
+                setShowChatGPTModal(true);
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-[#10A37F]/30 bg-white px-3.5 py-2.5 text-left text-xs transition hover:border-[#10A37F] dark:bg-[#282A2C]"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#10A37F]/15 text-[#10A37F]">
+                  <ShieldCheck className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-[#1F1F1F] dark:text-[#E3E3E3]">
+                    {isChatGPTConnected ? 'ChatGPT Connected' : 'Connect ChatGPT'}
+                  </div>
+                  <div className="truncate text-[10px] text-[#444746] dark:text-[#C4C7C5]">
+                    {isChatGPTConnected
+                      ? chatgptConn.email || 'Plan usage active'
+                      : 'Official OAuth · No API key'}
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  isChatGPTConnected
+                    ? 'bg-[#10A37F]'
+                    : chatgptConn.status === 'connection_failed'
+                    ? 'bg-[#B3261E]'
+                    : chatgptConn.status === 'authorization_required' || chatgptConn.status === 'expired'
+                    ? 'bg-[#B06000]'
+                    : 'bg-[#C4C7C5]'
+                }`}
+              />
+            </button>
+          )}
 
           {/* Saved Sessions Section */}
           <div className="flex-1 overflow-y-auto pr-1">
@@ -1070,31 +1496,44 @@ export default function App() {
               Recent
             </div>
 
-            {!isNative && !user ? (
+            {!isNative && !user && !localUser ? (
               <div className="rounded-3xl bg-white p-4 text-xs text-[#444746] shadow-xs dark:bg-[#282A2C] dark:text-[#C4C7C5]">
                 <p className="mb-3 leading-relaxed">
-                  Sign in with your Google Account to save and revisit parallel chat sessions.
+                  Create an account or sign in to isolate saved chats and securely link your ChatGPT account.
                 </p>
-                {authFallbackUrl ? (
-                  <a
-                    href={authFallbackUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthModalMode('login');
+                      setAuthModalOpen(true);
+                      if (window.innerWidth < 1024) setSidebarOpen(false);
+                    }}
                     className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-full bg-[#0B57D0] px-4 text-xs font-medium text-white transition hover:bg-[#0842A0] dark:bg-[#A8C7FA] dark:text-[#062E6F] dark:hover:bg-[#8AB4F8]"
                   >
                     <LogIn className="h-3.5 w-3.5" />
-                    Open in Browser to Sign In
-                  </a>
-                ) : (
-                  <button
-                    onClick={handleSignIn}
-                    disabled={authLoading}
-                    className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-full bg-[#0B57D0] px-4 text-xs font-medium text-white transition hover:bg-[#0842A0] disabled:opacity-50 dark:bg-[#A8C7FA] dark:text-[#062E6F] dark:hover:bg-[#8AB4F8]"
-                  >
-                    <LogIn className="h-3.5 w-3.5" />
-                    Sign in with Google
+                    Sign in / Create account
                   </button>
-                )}
+                  {authFallbackUrl ? (
+                    <a
+                      href={authFallbackUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-full border border-[#C4C7C5] px-4 text-[11px] font-medium text-[#1F1F1F] transition hover:bg-[#F0F4F9] dark:border-[#444746] dark:text-[#E3E3E3]"
+                    >
+                      Open in Browser for Google
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSignIn}
+                      disabled={authLoading}
+                      className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-full border border-[#C4C7C5] px-4 text-[11px] font-medium text-[#1F1F1F] transition hover:bg-[#F0F4F9] disabled:opacity-50 dark:border-[#444746] dark:text-[#E3E3E3] dark:hover:bg-[#3C4043]"
+                    >
+                      Sign in with Google
+                    </button>
+                  )}
+                </div>
               </div>
             ) : sessions.length === 0 ? (
               <p className="px-3 py-2 text-xs text-[#747775] dark:text-[#8E918F]">
@@ -1118,9 +1557,11 @@ export default function App() {
                         <div className="truncate">{s.title}</div>
                       </div>
                       <button
+                        type="button"
                         onClick={(e) => handleDeleteSession(s.id, e)}
                         className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-black/[0.08] hover:text-[#B3261E] group-hover:flex dark:text-[#C4C7C5] dark:hover:bg-white/[0.1] dark:hover:text-[#F2B8B5]"
                         title="Delete session"
+                        aria-label={`Delete session ${s.title}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -1131,26 +1572,28 @@ export default function App() {
             )}
           </div>
 
-          {/* Account Footer */}
-          {user && (
+          {/* Account Footer (supports Local Account or Google Account) */}
+          {(localUser || user) && (
             <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-white/80 px-3 py-2.5 dark:bg-[#282A2C]">
               <div className="flex min-w-0 items-center gap-2.5">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0B57D0] text-xs font-medium text-white dark:bg-[#A8C7FA] dark:text-[#062E6F]">
-                  {(user.displayName || user.email || 'U')[0].toUpperCase()}
+                  {(localUser?.name || user?.displayName || localUser?.email || user?.email || 'U')[0].toUpperCase()}
                 </div>
                 <div className="min-w-0">
                   <div className="truncate text-xs font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                    {user.displayName || 'Google User'}
+                    {localUser?.name || user?.displayName || 'Multi-AI User'}
                   </div>
                   <div className="truncate text-[11px] text-[#444746] dark:text-[#C4C7C5]">
-                    {user.email}
+                    {localUser?.email || user?.email}
                   </div>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={handleSignOut}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
                 title="Sign out"
+                aria-label="Sign out"
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -1162,13 +1605,15 @@ export default function App() {
       {/* Main Content Surface */}
       <div className="flex min-w-0 flex-1 flex-col bg-[#F0F4F9] dark:bg-[#131314]">
         {/* Material 3 Top App Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <header className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3">
           <div className="flex items-center gap-2.5">
             {!sidebarOpen && (
               <button
+                type="button"
                 onClick={() => setSidebarOpen(true)}
                 className="flex h-10 w-10 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
                 title="Open navigation"
+                aria-label="Open navigation"
               >
                 <Menu className="h-5 w-5" />
               </button>
@@ -1238,11 +1683,31 @@ export default function App() {
               {demoMode ? 'Demo On' : 'Demo'}
             </button>
 
+            {/* Official Sign in with ChatGPT button */}
+            {!isNative && (
+              <button
+                type="button"
+                data-oai-siwc-button
+                onClick={() => setShowChatGPTModal(true)}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition ${
+                  isChatGPTConnected
+                    ? 'border-[#10A37F]/40 bg-[#E6F4EA] text-[#137333] hover:bg-[#CEEAD6] dark:border-[#81C995]/30 dark:bg-[#0D3B1E] dark:text-[#81C995]'
+                    : 'border-[#10A37F]/40 bg-white text-[#10A37F] hover:bg-[#10A37F]/10 dark:bg-[#1E1F20]'
+                }`}
+                title="Connect your existing ChatGPT account via official OAuth"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                <span>{isChatGPTConnected ? 'ChatGPT Live' : 'Connect ChatGPT'}</span>
+              </button>
+            )}
+
             {/* Tonal Button: Export */}
             <button
+              type="button"
               onClick={handleExportMarkdown}
               className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#C4C7C5]/70 bg-white px-3.5 text-xs font-medium text-[#1F1F1F] transition hover:bg-[#E8EAED]/60 dark:border-[#444746] dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:hover:bg-[#282A2C]"
               title="Export comparison as Markdown"
+              aria-label="Export comparison as Markdown"
             >
               <Download className="h-3.5 w-3.5 text-[#444746] dark:text-[#C4C7C5]" />
               <span className="hidden sm:inline">Export</span>
@@ -1250,6 +1715,7 @@ export default function App() {
 
             {/* Tonal Button: API Keys */}
             <button
+              type="button"
               onClick={() => setShowKeysModal(true)}
               className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#C4C7C5]/70 bg-white px-3.5 text-xs font-medium text-[#1F1F1F] transition hover:bg-[#E8EAED]/60 dark:border-[#444746] dark:bg-[#1E1F20] dark:text-[#E3E3E3] dark:hover:bg-[#282A2C]"
             >
@@ -1259,6 +1725,7 @@ export default function App() {
 
             {/* Filled Tonal Button: Add AI Chat */}
             <button
+              type="button"
               onClick={() => setShowAddPaneModal(true)}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#D3E3FD] px-4 text-xs font-medium text-[#041E49] transition hover:bg-[#C2D7FA] dark:bg-[#004A77] dark:text-[#C2E7FF] dark:hover:bg-[#005B91]"
             >
@@ -1268,6 +1735,7 @@ export default function App() {
 
             {/* Filled Button: Save */}
             <button
+              type="button"
               onClick={handleSaveSession}
               disabled={savingSession}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#0B57D0] px-4 text-xs font-medium text-white shadow-2xs transition hover:bg-[#0842A0] disabled:opacity-50 dark:bg-[#A8C7FA] dark:text-[#062E6F] dark:hover:bg-[#8AB4F8]"
@@ -1282,21 +1750,100 @@ export default function App() {
 
             {/* Theme Toggle Icon Button */}
             <button
+              type="button"
               onClick={() => setDarkMode((d) => !d)}
               className="flex h-9 w-9 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
               title={darkMode ? 'Switch to Light theme' : 'Switch to Dark theme'}
+              aria-label={darkMode ? 'Switch to Light theme' : 'Switch to Dark theme'}
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
           </div>
         </header>
 
+        {/* Homepage AI Provider Quick Search Bar */}
+        <div className="px-4 pb-2.5">
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E1E3E1] bg-white/85 px-3 py-2 shadow-2xs dark:border-[#282A2C] dark:bg-[#1E1F20]/85">
+            <div className="relative min-w-[180px] flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#747775]" />
+              <input
+                type="search"
+                value={homeSearch}
+                onChange={(e) => setHomeSearch(e.target.value)}
+                placeholder="Search AI brains (ChatGPT, Gemini, Claude, DeepSeek, Groq...)"
+                aria-label="Search available AI providers"
+                className="w-full rounded-full bg-[#F0F4F9] py-1.5 pl-8 pr-3 text-xs text-[#1F1F1F] placeholder-[#747775] outline-none focus:ring-2 focus:ring-[#0B57D0]/30 dark:bg-[#131314] dark:text-[#E3E3E3] dark:placeholder-[#8E918F]"
+              />
+            </div>
+
+            {homeSearch.trim() ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PROVIDER_ORDER.filter((p) => p !== 'custom')
+                  .filter((p) => {
+                    const q = homeSearch.trim().toLowerCase();
+                    const preset = PROVIDER_PRESETS[p];
+                    return (
+                      preset.label.toLowerCase().includes(q) ||
+                      preset.shortName.toLowerCase().includes(q) ||
+                      preset.description.toLowerCase().includes(q)
+                    );
+                  })
+                  .slice(0, 5)
+                  .map((p) => {
+                    const preset = PROVIDER_PRESETS[p];
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => {
+                          if (p === 'openai' && !isNative && !isChatGPTConnected) {
+                            setShowChatGPTModal(true);
+                          } else {
+                            handleAddPresetPane(p);
+                          }
+                          setHomeSearch('');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#D3E3FD] px-3 py-1 text-[11px] font-medium text-[#041E49] transition hover:bg-[#C2D7FA] dark:bg-[#004A77] dark:text-[#C2E7FF]"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: preset.accentColor }}
+                        />
+                        {p === 'openai' && !isNative && !isChatGPTConnected
+                          ? 'Connect ChatGPT'
+                          : `+ ${preset.shortName}`}
+                      </button>
+                    );
+                  })}
+              </div>
+            ) : (
+              <div className="hidden items-center gap-1.5 text-[11px] text-[#747775] dark:text-[#8E918F] md:flex">
+                <span>Featured brain:</span>
+                <button
+                  type="button"
+                  onClick={() => setShowChatGPTModal(true)}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#10A37F]/12 px-2.5 py-0.5 font-medium text-[#10A37F] transition hover:bg-[#10A37F]/20"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  {isChatGPTConnected ? 'ChatGPT Connected' : 'Connect ChatGPT'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Parallel Chat Cards Workspace */}
         <main className="flex-1 overflow-y-auto px-4 pb-3">
           <div className={`grid h-full min-h-[420px] gap-3.5 ${gridClass}`}>
             {panes.map((pane) => {
               const preset = PROVIDER_PRESETS[pane.provider];
-              const isDemo = demoMode || !hasLiveAccess(pane);
+              const isOAuthBrain = pane.provider === 'openai' && isChatGPTConnected && !demoMode;
+              const isDemo = demoMode || (!isOAuthBrain && !hasLiveAccess(pane));
+              const badgeLabel = isOAuthBrain
+                ? 'ChatGPT Plan'
+                : isDemo
+                ? 'Demo'
+                : 'API Key';
               const modelOptions = getModelsForPane(pane);
 
               return (
@@ -1331,6 +1878,7 @@ export default function App() {
                           }
                           className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded accent-[#0B57D0] dark:accent-[#A8C7FA]"
                           title="Include this AI in parallel commands"
+                          aria-label={`Include ${pane.name} in parallel commands`}
                         />
                         <span
                           className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -1343,6 +1891,7 @@ export default function App() {
 
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
+                          type="button"
                           onClick={() =>
                             setPanes((prev) =>
                               prev.map((p) =>
@@ -1352,14 +1901,17 @@ export default function App() {
                           }
                           className="flex h-6 w-6 items-center justify-center rounded-full text-[#444746] transition hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
                           title="Clear this chat"
+                          aria-label={`Clear ${pane.name} chat`}
                         >
                           <Eraser className="h-3.5 w-3.5" />
                         </button>
 
                         <button
+                          type="button"
                           onClick={() => handleRemovePane(pane.id)}
                           className="flex h-6 w-6 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#FCE8E6] hover:text-[#B3261E] dark:text-[#C4C7C5] dark:hover:bg-[#601410] dark:hover:text-[#F2B8B5]"
                           title="Remove AI chat"
+                          aria-label={`Remove ${pane.name} chat`}
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -1387,18 +1939,20 @@ export default function App() {
                       </select>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                          isDemo
+                          isOAuthBrain
+                            ? 'bg-[#E6F4EA] text-[#137333] dark:bg-[#0D3B1E] dark:text-[#81C995]'
+                            : isDemo
                             ? 'bg-[#FEF7E0] text-[#B06000] dark:bg-[#412D00] dark:text-[#FDE293]'
-                            : 'bg-[#E6F4EA] text-[#137333] dark:bg-[#0D3B1E] dark:text-[#81C995]'
+                            : 'bg-[#D3E3FD] text-[#041E49] dark:bg-[#004A77] dark:text-[#C2E7FF]'
                         }`}
                       >
-                        {isDemo ? 'Demo' : 'Live'}
+                        {badgeLabel}
                       </span>
                     </div>
                   </div>
 
                   {/* Isolated Chat Feed */}
-                  <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
+                  <div className={`flex-1 space-y-4 p-4 text-sm ${pane.messages.length === 0 ? 'overflow-y-hidden' : 'overflow-y-auto'}`}>
                     {pane.messages.length === 0 ? (
                       <div className="flex h-full flex-col items-center justify-center text-center">
                         <div className="relative mb-3">
@@ -1552,6 +2106,7 @@ export default function App() {
                   onClick={handleStopAll}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#B3261E] text-white transition hover:bg-[#8C1D18] dark:bg-[#F2B8B5] dark:text-[#601410]"
                   title="Stop all active requests"
+                  aria-label="Stop all active requests"
                 >
                   <Square className="h-4 w-4 fill-current" />
                 </button>
@@ -1561,6 +2116,7 @@ export default function App() {
                   disabled={!promptInput.trim() || activePanes.length === 0}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0B57D0] text-white transition hover:bg-[#0842A0] disabled:cursor-not-allowed disabled:bg-[#E3E3E3] disabled:text-[#8E918F] dark:bg-[#A8C7FA] dark:text-[#062E6F] dark:hover:bg-[#8AB4F8] dark:disabled:bg-[#282A2C] dark:disabled:text-[#5E5E5E]"
                   title={`Send to ${activePanes.length} AIs`}
+                  aria-label={`Send prompt to ${activePanes.length} AIs`}
                 >
                   <ArrowUp className="h-5 w-5" />
                 </button>
@@ -1572,11 +2128,22 @@ export default function App() {
 
       {/* Material 3 Dialog: API Keys */}
       {showKeysModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="api-keys-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowKeysModal(false);
+          }}
+        >
           <div className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-[28px] bg-[#F8FAFD] p-6 shadow-2xl dark:bg-[#282A2C]">
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="font-display text-xl font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                <h2
+                  id="api-keys-modal-title"
+                  className="font-display text-xl font-medium text-[#1F1F1F] dark:text-[#E3E3E3]"
+                >
                   API Keys & Live Models
                 </h2>
                 <p className="mt-1 text-xs text-[#444746] dark:text-[#C4C7C5]">
@@ -1585,7 +2152,9 @@ export default function App() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setShowKeysModal(false)}
+                aria-label="Close API Keys dialog"
                 className="flex h-8 w-8 items-center justify-center rounded-full text-[#444746] hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
               >
                 <X className="h-4 w-4" />
@@ -1700,15 +2269,27 @@ export default function App() {
 
       {/* Material 3 Dialog: Searchable AI Directory & Custom AI */}
       {showAddPaneModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ai-directory-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddPaneModal(false);
+          }}
+        >
           <div className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-[28px] bg-[#F8FAFD] p-6 shadow-2xl dark:bg-[#282A2C]">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-xl font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+              <h2
+                id="ai-directory-modal-title"
+                className="font-display text-xl font-medium text-[#1F1F1F] dark:text-[#E3E3E3]"
+              >
                 AI Directory
               </h2>
               <button
                 type="button"
                 onClick={() => setShowAddPaneModal(false)}
+                aria-label="Close AI Directory dialog"
                 className="flex h-8 w-8 items-center justify-center rounded-full text-[#444746] hover:bg-black/[0.06] dark:text-[#C4C7C5] dark:hover:bg-white/[0.08]"
               >
                 <X className="h-4 w-4" />
@@ -1831,9 +2412,48 @@ export default function App() {
         </div>
       )}
 
+      {/* Account Sign In / Create Account Modal */}
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onLocalAuthSuccess={handleLocalAuthSuccess}
+        onGoogleSignIn={() => void handleSignIn()}
+        showGoogleOption={!isNative}
+      />
+
+      {/* Official Sign in with ChatGPT Connection Modal */}
+      <ChatGPTConnectModal
+        open={showChatGPTModal}
+        connection={chatgptConn}
+        localUser={localUser}
+        models={chatgptModels}
+        selectedModel={
+          panes.find((p) => p.provider === 'openai')?.model ||
+          PROVIDER_PRESETS.openai.defaultModel
+        }
+        busy={chatgptBusy}
+        loadingModels={loadingChatgptModels}
+        onClose={() => setShowChatGPTModal(false)}
+        onConnect={() => void handleConnectChatGPT()}
+        onDisconnect={() => void handleDisconnectChatGPT()}
+        onRefreshStatus={() => void refreshChatGPTState()}
+        onRefreshModels={() => void handleLoadChatGPTModels()}
+        onSelectModel={handleSelectChatGPTModel}
+        onOpenAuth={() => {
+          setAuthModalMode('login');
+          setAuthModalOpen(true);
+        }}
+        onUseAsActiveBrain={handleUseChatGPTAsActiveBrain}
+      />
+
       {/* Material 3 Snackbar */}
       {toast && (
-        <div className="animate-neural-fade-up fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#303030] px-4 py-2.5 text-xs font-medium text-[#F2F2F2] shadow-lg dark:bg-[#E3E3E3] dark:text-[#1F1F1F]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-neural-fade-up fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#303030] px-4 py-2.5 text-xs font-medium text-[#F2F2F2] shadow-lg dark:bg-[#E3E3E3] dark:text-[#1F1F1F]"
+        >
           {toast}
         </div>
       )}

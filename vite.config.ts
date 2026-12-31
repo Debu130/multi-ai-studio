@@ -9,4 +9,16 @@ export default defineConfig({
       '/api': 'http://localhost:8080',
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ['react', 'react-dom'],
+          firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
+          markdown: ['react-markdown', 'remark-gfm'],
+          icons: ['lucide-react'],
+        },
+      },
+    },
+  },
 });

@@ -873,6 +873,7 @@ public class MainActivity extends AppCompatActivity {
         wv.setVerticalScrollBarEnabled(false);
         wv.setHorizontalScrollBarEnabled(false);
         try {
+            CookieManager.getInstance().setAcceptCookie(true);
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
         } catch (Throwable ignored) {
         }
@@ -941,15 +942,38 @@ public class MainActivity extends AppCompatActivity {
         container.addView(bar);
 
         configureWebViewSettings(popupWebView, false);
+        try {
+            CookieManager.getInstance().setAcceptCookie(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
+        } catch (Throwable ignored) {
+        }
         popupWebView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri != null) {
+                    String scheme = uri.getScheme();
+                    if ("intent".equals(scheme) || "market".equals(scheme)) {
+                        return true;
+                    }
+                }
                 return false;
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 flushCookiesSafe();
+                // Auto-complete sign-in popup once OpenAI redirects back into ChatGPT
+                if (url != null && "chatgpt".equals(parentPane.id)
+                        && (url.startsWith("https://chatgpt.com/") || url.equals("https://chatgpt.com"))
+                        && !url.contains("/auth/")
+                        && !url.contains("auth.openai.com")) {
+                    popupDialog.dismiss();
+                    if (parentPane.webView != null) {
+                        parentPane.webView.reload();
+                    }
+                    Toast.makeText(MainActivity.this, "ChatGPT signed in!", Toast.LENGTH_SHORT).show();
+                }
             }
         });
         popupWebView.setWebChromeClient(new WebChromeClient() {
